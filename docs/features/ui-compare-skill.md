@@ -11,11 +11,12 @@
 
 ## 処理
 
-1. 作業ディレクトリ `/private/tmp/pi-<uid>/<リポジトリのパスを記号に置き換えた名前>/ui-compare/<日付_時刻>/` を作る（`/private/tmp/pi-<uid>` は権限 700）。撮影の仕様・画像・修正前のソース・サーバーのログ・HTML をここにまとめる
+1. 作業ディレクトリを作る。親は pi の一時領域で、macOS は `/private/tmp/pi-<uid>`、Linux は `/tmp/pi-<uid>`（`/private/tmp` があるかで決める。どちらも権限 700）。その下の `<リポジトリのパスを記号に置き換えた名前>/ui-compare/<日付_時刻>/` に、撮影の仕様・画像・修正前のソース・サーバーのログ・HTML をまとめる（`SKILL.md` の手順 1 の 1 行で作る）
 2. 差分（`--pr` なら `gh pr view` と `git fetch origin <base> pull/<番号>/head`・`git merge-base` で決めた PR の差分と本文）から、画面で違いが見える修正を選ぶ。画面に出ない修正は表の節にまとめる
 3. `prepare-before.sh`：基準のソースを `git archive` で作業ディレクトリへ展開し、作業ツリーの `node_modules` を clonefile で複製して、作業ツリーを指す symlink を複製先へ張り替える。未追跡の `.env*` は中身を読まずにリンクする（作業ツリー・index・ref には書き込まない。`--pr` で修正後側が作業ツリーと違うときは、修正後側の展開にも使う）
 4. 開発サーバーを `nohup … &` でバックグラウンドに起動し、ログを作業ディレクトリへ書く。修正後側が作業ツリーで、既に開発サーバーが動いていればそれを使う
 5. `shoot.mjs`：`shots.json` の仕様（ログイン・操作の手順・待ち・切り出し）に沿って、両側を撮る。Playwright は対象リポジトリの `node_modules` から読み、無ければ `nix build nixpkgs#playwright-driver` で取る（`lib.mjs`）
+   - 使う Chrome は `UI_COMPARE_CHROME` → Playwright のキャッシュ → システムの Chrome の順に探す（`lib.mjs` の `chromePath`）。キャッシュは macOS が `~/Library/Caches/ms-playwright`、Linux が `$XDG_CACHE_HOME`（既定 `~/.cache`）の `ms-playwright`。システムの Chrome は macOS が `/Applications/Google Chrome.app`、Linux が `/usr/bin/google-chrome`・`google-chrome-stable`・`chromium`・`chromium-browser`・`/snap/bin/chromium`
 6. `build-report.mjs`：`report.json` の仕様から、画像を埋め込んだ HTML を作る。`verify-report.mjs`：HTML を開いて撮り、壊れた・欠けた画像が無いか確かめる
 7. 自分で起動したサーバーだけを、`lsof -ti tcp:<port> -sTCP:LISTEN` で確かめた PID への `kill <PID>` で止め、展開したソースを消す。HTML・画像・仕様・ログは残す
 
@@ -23,7 +24,8 @@
 
 ## pi 向けに変えた点（移植元との違い）
 
-- 作業ディレクトリ：Claude Code の一時領域（`/private/tmp/claude-<uid>`）から、それと並ぶ pi の一時領域 `/private/tmp/pi-<uid>` に変えた（ガードの `tempRoots` で削除が許される場所）
+- 作業ディレクトリ：Claude Code の一時領域（`/private/tmp/claude-<uid>`）から、それと並ぶ pi の一時領域 `/private/tmp/pi-<uid>` に変えた（ガードの `tempRoots` で削除が許される場所）。2026-11-29 に Linux 対応：macOS は `/private/tmp/pi-<uid>` のまま、Linux は `/tmp/pi-<uid>` にした（ガードの `tempRoots` の `/tmp/pi-*` はどちらでも一致する）
+- Chrome の探索：macOS のパスだけだったものを、Linux の Playwright のキャッシュとシステムの Chrome も見るようにした（`lib.mjs` の `chromeCandidates`）。macOS の並びは変えていない
 - `SKILL.md`：
   - `${CLAUDE_SKILL_DIR}` を「このスキルのディレクトリ」に、Claude を「エージェント」に、`/ui-compare` を `/skill:ui-compare` にした
   - `model`・`argument-hint` を外した（引数の書き方は `description` に入れた）
@@ -38,6 +40,7 @@
 
 - 修正前側は git 管理外のもの（ビルド済みのファイル・LFS の実体・submodule）を持たない。依存は作業ツリーの `node_modules` の複製なので、基準と今とで依存が変わっていると修正前側が動かないことがある
 - 修正後側の開発サーバーは作業ツリーで動くので、キャッシュ（`.next/` 等）を作り、`next-env.d.ts` 等を書き換えることがある
+- `node_modules` の複製は APFS の clonefile（`cp -c`）で行い、使えない環境（Linux など）では通常のコピーになる（`prepare-before.sh`）
 - 修正前と修正後で同じ開発用 DB を見るので、マイグレーションによる違いは写らない
 - 出力は一時領域なので再起動等で消える。HTML は画像を埋め込むので 1〜3MB になる
 

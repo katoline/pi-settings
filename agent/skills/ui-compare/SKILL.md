@@ -15,9 +15,10 @@ disable-model-invocation: true
 作業用のファイル（撮影の仕様・画像・修正前のソース・サーバーのログ）と出力の HTML は、すべて pi の一時領域の**作業ディレクトリ**にまとめる。手順 1 の最初に次で作り、表示されたパスを以後そのまま（リテラルで）使う。
 
 ```bash
-W="/private/tmp/pi-$(id -u)/$(git rev-parse --show-toplevel | sed 's/[^A-Za-z0-9]/-/g')/ui-compare/$(date +%Y-%m-%d_%H%M%S)"; mkdir -p "$W" && chmod 700 "/private/tmp/pi-$(id -u)" && echo "$W"
+P="$( [ -d /private/tmp ] && echo /private/tmp || echo /tmp )/pi-$(id -u)"; W="$P/$(git rev-parse --show-toplevel | sed 's/[^A-Za-z0-9]/-/g')/ui-compare/$(date +%Y-%m-%d_%H%M%S)"; mkdir -p "$W" && chmod 700 "$P" && echo "$W"
 ```
 
+- `$P` は pi の一時領域（macOS は `/private/tmp/pi-<uid>`、Linux は `/tmp/pi-<uid>`。`/private/tmp` があるかで決める）。`$W` はその下の作業ディレクトリ
 - 作業ツリーの外なので、開発 DB の実データを含む画像がコミットに紛れ込まない。再起動などで消える。
 
 ## 手順

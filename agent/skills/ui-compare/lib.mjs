@@ -36,27 +36,68 @@ export function loadChromium(repo) {
   return require(storePath).chromium;
 }
 
+/**
+ * Playwright のキャッシュにある Chromium の実行ファイルの候補。
+ * chromium-<N> を番号の降順に並べ、それぞれの sub を順に見る（キャッシュが無ければ空）
+ */
+function playwrightChromes(cache, subs, exe) {
+  if (!existsSync(cache)) return [];
+  const dirs = readdirSync(cache)
+    .filter((d) => /^chromium-\d+$/.test(d))
+    .sort((a, b) => Number(b.split("-")[1]) - Number(a.split("-")[1]));
+  const paths = [];
+  for (const d of dirs) {
+    for (const sub of subs) paths.push(join(cache, d, sub, exe));
+  }
+  return paths;
+}
+
+/**
+ * Chrome の実行ファイルの候補を、プラットフォームごとの順に組み立てる。
+ * platform・home・env はテストから差し替えられる（macOS の並びは従来と同じ）
+ */
+export function chromeCandidates({ platform, home, env = {} }) {
+  if (platform === "linux") {
+    // Playwright のキャッシュ（XDG_CACHE_HOME → ~/.cache）→ システムの Chrome
+    const cache = join(env.XDG_CACHE_HOME || join(home, ".cache"), "ms-playwright");
+    return [
+      ...playwrightChromes(cache, ["chrome-linux64", "chrome-linux"], "chrome"),
+      "/usr/bin/google-chrome",
+      "/usr/bin/google-chrome-stable",
+      "/usr/bin/chromium",
+      "/usr/bin/chromium-browser",
+      "/snap/bin/chromium",
+    ];
+  }
+  // macOS（それ以外のプラットフォームも従来どおり macOS のパスを見る）
+  const cache = join(home, "Library/Caches/ms-playwright");
+  return [
+    ...playwrightChromes(
+      cache,
+      ["chrome-mac-arm64", "chrome-mac"],
+      "Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing",
+    ),
+    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+  ];
+}
+
+/** 候補のうち最初に存在するものを返す。UI_COMPARE_CHROME の指定があればそれを優先する */
+export function resolveChrome(candidates, override = "") {
+  if (override) return override;
+  for (const p of candidates) {
+    if (existsSync(p)) return p;
+  }
+  throw new Error("Chrome が見つかりません（UI_COMPARE_CHROME で指定できます）");
+}
+
 /** Chrome の実行ファイル。UI_COMPARE_CHROME → Playwright の Chromium → システムの Chrome の順 */
 export function chromePath() {
-  if (process.env.UI_COMPARE_CHROME) return process.env.UI_COMPARE_CHROME;
-  const cache = join(process.env.HOME ?? "", "Library/Caches/ms-playwright");
-  if (existsSync(cache)) {
-    const dirs = readdirSync(cache)
-      .filter((d) => /^chromium-\d+$/.test(d))
-      .sort((a, b) => Number(b.split("-")[1]) - Number(a.split("-")[1]));
-    for (const d of dirs) {
-      for (const sub of ["chrome-mac-arm64", "chrome-mac"]) {
-        const p = join(
-          cache,
-          d,
-          sub,
-          "Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing",
-        );
-        if (existsSync(p)) return p;
-      }
-    }
-  }
-  const system = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
-  if (existsSync(system)) return system;
-  throw new Error("Chrome が見つかりません（UI_COMPARE_CHROME で指定できます）");
+  return resolveChrome(
+    chromeCandidates({
+      platform: process.platform,
+      home: process.env.HOME ?? "",
+      env: process.env,
+    }),
+    process.env.UI_COMPARE_CHROME ?? "",
+  );
 }
