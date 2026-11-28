@@ -12,7 +12,7 @@
 
 ## devShell と direnv
 
-- `flake.nix` の devShell に Node 22（`nodejs_22`）を宣言している。対応は `aarch64-darwin`（手元）と `x86_64-linux`（CI）
+- `flake.nix` の devShell に Node 22（`nodejs_22`）を宣言している。対応は `aarch64-darwin`（Mac）・`x86_64-linux`（CI と Intel/AMD の Ubuntu）・`aarch64-linux`（ARM の Ubuntu）
 - `.envrc`（`use flake`）で、ディレクトリに入ると devShell が自動で有効になる。初回は内容を確認して `direnv allow`
 - direnv が効かない環境（Claude の Bash など）では `nix develop -c <コマンド>` で実行する
 - 依存は `nix develop -c npm install --ignore-scripts` で入れる。`package-lock.json` を使い、版は固定する

@@ -19,6 +19,7 @@ test("既定の設定は、Mac 向けの値を持ち、~ を展開する（作�
   assert.deepEqual(c.tempRoots, ["$TMPDIR", "/tmp/claude-*", "/tmp/pi-*"]);
   assert.deepEqual(c.protectedHarnessPaths, ["/Users/u/.pi/agent"]);
   assert.ok(c.protectedGlobalPaths.includes("/Users/u/Dev/seino914/dotfiles"));
+  assert.ok(c.protectedGlobalPaths.includes("/Users/u/Dev/kaishi/ubuntu-dotfiles"));
   assert.deepEqual(c.defaultBranches, ["main", "master"]);
 });
 

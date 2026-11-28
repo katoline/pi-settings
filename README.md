@@ -33,6 +33,8 @@ scripts/install.sh             # ~/.pi/agent にリンクを張る
 
 API キーは pi の `/login` などで設定します。キーや OAuth トークンが入る `auth.json` はリポジトリに置きません（[docs/setup/providers.md](docs/setup/providers.md)）。
 
+macOS と Linux（Ubuntu）のどちらでも使えます。OS で違うパス（一時領域・Chrome の場所・dotfiles）は、候補を順に確かめる形で吸収しています。違いと Ubuntu で用意するものは [docs/setup/platforms.md](docs/setup/platforms.md) を見てください。
+
 `settings.json` は pi 自身も書き換えます。差分が出たら、残したければコミットし、不要なら戻してください。
 
 ## 構成
