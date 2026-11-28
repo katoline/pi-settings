@@ -21,6 +21,7 @@
 | OpenCode Go | 5 時間・週・月の使用率 | `GET https://opencode.ai/zen/go/v1/usage`（非公式） |
 | Anthropic API | この pi セッションで Anthropic のモデルに使った額（USD） | pi がメッセージごとに記録する費用（`usage.cost.total`）の合計。外部 API は呼ばない |
 
+- フッターの表記：`Codex 5h:41% · 7d:9% │ OpenCode 5h:42% · 7d:17% · 30d:100%! │ Anthropic $0.42`。窓ごとに「窓:使用率」で書き、窓の間は `·`、プロバイダーの間は `│` で区切る。上限に達した窓は `!` が付く。取得中は `OpenCode …`、取得できなければ `OpenCode !`。OpenCode Go は `OpenCode` と表記する（`/usage` の行名も同じ）
 - フッターの Anthropic の額は、今のモデルのプロバイダーが `anthropic` のときだけ付く。プロバイダーが `anthropic` のサブエージェントの費用も含む
 - `/usage` は 3 つすべてを出し、取得できなかった理由とリセットまでの時間も出す。Anthropic は使っていなければ $0.00
 - `/usage` の Anthropic の行も、フッターと同じく、プロバイダーが `anthropic` のサブエージェントの費用を含む。子の分があれば「うちサブエージェント $X」と示す。例：`Anthropic API: このセッション $0.35（うちサブエージェント $0.25。pi の見積もり。残高と請求額は Console で確認）`
