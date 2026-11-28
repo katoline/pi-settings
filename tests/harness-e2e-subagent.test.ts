@@ -11,7 +11,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
-import { FINAL_LINE } from "../agent/extensions/harness/output/final-line.ts";
+import { DONE_MARKER } from "../agent/extensions/harness/output/done-marker.ts";
 import { resultsOf, type Step, scenario, scenarioIn } from "./harness-e2e-helpers.ts";
 
 test("実際の Pi で、subagent が独立した子プロセスを起動し、報告が親に返る", {
@@ -59,7 +59,7 @@ test("実際の Pi で、subagent が独立した子プロセスを起動し、�
     "親のモデルに、子の報告が渡る",
   );
   // 読み取り専用の役割だけでは、成果物ができていないので、完了の合図は付かない
-  assert.ok(!(o.assistantTexts.at(-1) ?? "").includes(FINAL_LINE));
+  assert.ok(!(o.assistantTexts.at(-1) ?? "").includes(DONE_MARKER));
 });
 
 test("実際の Pi で、書き込み可の worker が成功すると、親の最終応答に完了の合図が付く", {
@@ -93,8 +93,8 @@ test("実際の Pi で、書き込み可の worker が成功すると、親の�
 
   // 親は write・edit を直接呼んでいないが、subagent の書き込み可の成功で、完了の合図が付く
   const last = o.assistantTexts.filter((t) => t.trim()).at(-1) ?? "";
-  assert.ok(last.startsWith("worker の報告を確認しました"));
-  assert.equal(last.trimEnd().split("\n").at(-1), FINAL_LINE);
+  assert.ok(last.includes("worker の報告を確認しました"));
+  assert.equal(last.trimStart().split("\n")[0], DONE_MARKER);
   // ツール呼び出しの途中のメッセージには付かない
-  assert.ok(!(o.assistantTexts[0] ?? "").includes(FINAL_LINE));
+  assert.ok(!(o.assistantTexts[0] ?? "").includes(DONE_MARKER));
 });

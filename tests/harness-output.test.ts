@@ -3,7 +3,7 @@ import { test } from "node:test";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { Plan } from "../agent/extensions/harness/flow/plan.ts";
 import type { Runtime } from "../agent/extensions/harness/lib/runtime.ts";
-import { FINAL_LINE, withFinalLine } from "../agent/extensions/harness/output/final-line.ts";
+import { DONE_MARKER, withDoneMarker } from "../agent/extensions/harness/output/done-marker.ts";
 import { registerOutput } from "../agent/extensions/harness/output/register.ts";
 import { runtime } from "./harness-helpers.ts";
 
@@ -23,43 +23,62 @@ function blocks(out: { content?: unknown } | null): Block[] {
   return out.content as Block[];
 }
 
-test("最終応答の最後に、完了の 1 行を足す", () => {
-  const out = withFinalLine(assistant([text("完了しました。")]));
+test("最終応答の先頭行に、完了の合図を置く", () => {
+  const out = withDoneMarker(assistant([text("完了しました。")]));
   const t = blocks(out)[0]?.text ?? "";
-  assert.equal(t.split("\n").at(-1), FINAL_LINE);
-  assert.ok(t.startsWith("完了しました。"));
+  assert.equal(t.split("\n")[0], DONE_MARKER);
+  assert.equal(t, `${DONE_MARKER}\n\n完了しました。`);
 });
 
-test("すでに最後の行が完了の 1 行なら、変更しない", () => {
-  assert.equal(withFinalLine(assistant([text(`報告\n\n${FINAL_LINE}\n`)])), null);
+test("すでに先頭行が完了の合図なら、変更しない", () => {
+  assert.equal(withDoneMarker(assistant([text(`${DONE_MARKER}\n\n報告`)])), null);
+  assert.equal(withDoneMarker(assistant([text(DONE_MARKER)])), null);
+  assert.equal(withDoneMarker(assistant([text(`\n\n${DONE_MARKER}\n\n報告\n`)])), null);
+  // 末尾の空白・CRLF が付いていても、同じ合図とみなす
+  assert.equal(withDoneMarker(assistant([text(`${DONE_MARKER} \n\n報告`)])), null);
+  assert.equal(withDoneMarker(assistant([text(`${DONE_MARKER}\r\n\r\n報告`)])), null);
 });
 
-test("末尾の空行は整えたうえで足す", () => {
+test("本文の前後の空行は整えたうえで、先頭行に置く", () => {
   assert.equal(
-    blocks(withFinalLine(assistant([text("報告\n\n\n")])))[0]?.text,
-    `報告\n\n${FINAL_LINE}`,
+    blocks(withDoneMarker(assistant([text("報告\n\n\n")])))[0]?.text,
+    `${DONE_MARKER}\n\n報告`,
   );
+  assert.equal(
+    blocks(withDoneMarker(assistant([text("\n\n報告")])))[0]?.text,
+    `${DONE_MARKER}\n\n報告`,
+  );
+  assert.equal(blocks(withDoneMarker(assistant([text("\n\n")])))[0]?.text, DONE_MARKER);
 });
 
-test("テキストがなければ、テキストのブロックを足す", () => {
-  const out = withFinalLine(assistant([{ type: "thinking", thinking: "..." }]));
-  assert.equal(blocks(out).at(-1)?.text, FINAL_LINE);
+test("テキストがなければ、先頭にテキストのブロックを足す", () => {
+  const out = withDoneMarker(assistant([{ type: "thinking", thinking: "..." }]));
+  const content = blocks(out);
+  assert.equal(content[0]?.text, DONE_MARKER);
+  assert.equal(content[1]?.type, "thinking");
 });
 
 test("ツール呼び出しがあるメッセージ、エラー、中断、toolUse、ユーザー発言には付けない", () => {
-  assert.equal(withFinalLine(assistant([text("x"), { type: "toolCall", name: "bash" }])), null);
-  assert.equal(withFinalLine(assistant([text("x")], "error")), null);
-  assert.equal(withFinalLine(assistant([text("x")], "aborted")), null);
-  assert.equal(withFinalLine(assistant([text("x")], "toolUse")), null);
-  assert.equal(withFinalLine({ role: "user", content: [text("x")] }), null);
+  assert.equal(withDoneMarker(assistant([text("x"), { type: "toolCall", name: "bash" }])), null);
+  assert.equal(withDoneMarker(assistant([text("x")], "error")), null);
+  assert.equal(withDoneMarker(assistant([text("x")], "aborted")), null);
+  assert.equal(withDoneMarker(assistant([text("x")], "toolUse")), null);
+  assert.equal(withDoneMarker({ role: "user", content: [text("x")] }), null);
 });
 
-test("最後のテキストのブロックだけを書き換え、ほかは保つ", () => {
+test("先頭のテキストのブロックだけを書き換え、ほかは保つ", () => {
   const content = blocks(
-    withFinalLine(assistant([text("前"), { type: "thinking", thinking: "t" }, text("後")])),
+    withDoneMarker(assistant([text("前"), { type: "thinking", thinking: "t" }, text("後")])),
   );
-  assert.equal(content[0]?.text, "前");
-  assert.equal(content[2]?.text, `後\n\n${FINAL_LINE}`);
+  assert.equal(content[0]?.text, `${DONE_MARKER}\n\n前`);
+  assert.equal(content[2]?.text, "後");
+  // 先頭が thinking でも、最初のテキストのブロックの先頭行に置く
+  const withThinking = blocks(
+    withDoneMarker(assistant([{ type: "thinking", thinking: "t" }, text("前"), text("後")])),
+  );
+  assert.equal(withThinking[0]?.type, "thinking");
+  assert.equal(withThinking[1]?.text, `${DONE_MARKER}\n\n前`);
+  assert.equal(withThinking[2]?.text, "後");
 });
 
 function setup(isSubagent = false, over: Partial<Runtime> = {}) {
@@ -86,7 +105,9 @@ function setup(isSubagent = false, over: Partial<Runtime> = {}) {
   };
 }
 
-const finalText = (r: { message: Msg } | undefined) => r?.message.content.at(-1)?.text ?? "";
+/** 最初のテキストのブロック（完了の合図が置かれる）の本文 */
+const finalText = (r: { message: Msg } | undefined) =>
+  r?.message.content.find((b) => b.type === "text")?.text ?? "";
 const msg = (t = "報告") => assistant([text(t)]) as Msg;
 
 test("成果物を作る操作の後の最終応答にだけ付く", async () => {
@@ -102,7 +123,7 @@ test("成果物を作る操作の後の最終応答にだけ付く", async () =>
     const h = setup();
     await h.start();
     await h.tool(name, args);
-    assert.ok(finalText(await h.end(msg())).endsWith(FINAL_LINE), name);
+    assert.ok(finalText(await h.end(msg())).startsWith(DONE_MARKER), name);
   }
 });
 
@@ -116,7 +137,7 @@ test("前の依頼で編集し、新しい依頼で commit・push・PR 作成だ
   await h.tool("bash", { command: "git commit -m x" });
   await h.tool("bash", { command: "git push" });
   await h.tool("harness_pr_create", { title: "x" });
-  assert.ok(finalText(await h.end(msg())).endsWith(FINAL_LINE));
+  assert.ok(finalText(await h.end(msg())).startsWith(DONE_MARKER));
 });
 
 test("質問への回答だけ・読むだけ・失敗した操作では付かない", async () => {
@@ -145,7 +166,7 @@ test("二重には付かない", async () => {
   const h = setup();
   await h.start();
   await h.tool("write");
-  assert.equal(await h.end(msg(`報告\n\n${FINAL_LINE}`)), undefined);
+  assert.equal(await h.end(msg(`${DONE_MARKER}\n\n報告`)), undefined);
 });
 
 test("サブエージェントには付かない", async () => {
@@ -161,7 +182,7 @@ test("実行中の steer / followUp の input ではリセットされず、次�
   await h.tool("write");
   await h.input("steer");
   await h.input("followUp");
-  assert.ok(finalText(await h.end(msg())).endsWith(FINAL_LINE));
+  assert.ok(finalText(await h.end(msg())).startsWith(DONE_MARKER));
   await h.start();
   assert.equal(await h.end(msg("答え")), undefined);
 });
@@ -171,7 +192,7 @@ test("custom メッセージによる実行の開始ではリセットしない"
   await h.start();
   await h.tool("write");
   await h.startCustom();
-  assert.ok(finalText(await h.end(msg())).endsWith(FINAL_LINE));
+  assert.ok(finalText(await h.end(msg())).startsWith(DONE_MARKER));
 });
 
 const child = (over: object) => ({
@@ -193,7 +214,7 @@ test("書き込み可のサブエージェントの依頼が成功したら付�
   const h = setup();
   await h.start();
   await h.tool("subagent", {}, false, subagentResult({ writable: false }, { writable: true }));
-  assert.ok(finalText(await h.end(msg())).endsWith(FINAL_LINE));
+  assert.ok(finalText(await h.end(msg())).startsWith(DONE_MARKER));
 });
 
 test("読み取り専用だけ・書き込み可でも失敗・isError・details なしのサブエージェントでは付かない", async () => {
@@ -239,7 +260,7 @@ test("計画の完了報告（plan_report）を出した依頼の最終応答に
   assert.equal(h.rt.planCompleted, false);
   assert.equal(await h.end(msg()), undefined);
   h.rt.planCompleted = true; // この依頼の中で plan_report が呼ばれた
-  assert.ok(finalText(await h.end(msg())).endsWith(FINAL_LINE));
+  assert.ok(finalText(await h.end(msg())).startsWith(DONE_MARKER));
 });
 
 test("確定した計画に未着手・進行中の項目がある間は、変更をしていても付けない", async () => {
@@ -253,11 +274,11 @@ test("確定した計画に未着手・進行中の項目がある間は、変�
   const h = setup(false, { plan: plan(["done", "done"]) });
   await h.start();
   await h.tool("write");
-  assert.ok(finalText(await h.end(msg())).endsWith(FINAL_LINE));
+  assert.ok(finalText(await h.end(msg())).startsWith(DONE_MARKER));
   const unconfirmed = setup(false, { plan: plan(["pending"], false) });
   await unconfirmed.start();
   await unconfirmed.tool("write");
-  assert.ok(finalText(await unconfirmed.end(msg())).endsWith(FINAL_LINE));
+  assert.ok(finalText(await unconfirmed.end(msg())).startsWith(DONE_MARKER));
 });
 
 test("計画の完了でも、サブエージェントには付かない。完了報告のない・失敗した計画でも成果物がなければ付かない", async () => {
