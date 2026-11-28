@@ -18,7 +18,7 @@ pi coding agent（`@earendil-works/pi-coding-agent` 1.5.2）の個人設定と�
 | /exit | `/quit` と同じ終了処理を `/exit` でも呼べます | [exit.md](docs/features/exit.md) |
 | /clear | 会話を空にして新しいセッションを始めます（`/new` と同じ） | [clear.md](docs/features/clear.md) |
 | git-pull スキル | `/skill:git-pull` で、リポジトリをデフォルトブランチに切り替えて最新にします | [git-pull-skill.md](docs/features/git-pull-skill.md) |
-| ui-compare スキル | `/skill:ui-compare` で、修正前後の画面を見比べる HTML を作ります | [ui-compare-skill.md](docs/features/ui-compare-skill.md) |
+| ui-compare スキル | `/skill:ui-compare` で、修正前後の開発サーバーのログインした画面を同じ操作で撮り、修正ごとに説明と前後の画像を並べた比較レポート（HTML）を作ります。`--pr` で PR の前後も比べられます | [ui-compare-skill.md](docs/features/ui-compare-skill.md) |
 | nix-setup スキル | `/skill:nix-setup` で、TypeScript プロジェクトに Nix の devShell・direnv・Biome・CI・Dependabot などを用意します | [nix-setup.md](docs/features/nix-setup.md) |
 
 ## 導入
