@@ -2,38 +2,46 @@
 
 ## 概要
 
-`/skill:ui-compare [修正内容の説明] [--base <rev>]` で起動し、基準コミット（既定 HEAD）と作業ツリーの画面をヘッドレス Chrome で撮って、修正前後を見比べる HTML を一時領域に作り、`file://` の URL を返す。モデルが自動で使うことはない（`disable-model-invocation: true`）。
+`/skill:ui-compare [比較したい修正の説明] [--base <rev> | --pr [番号]]` で起動する。修正前（基準コミット。既定 HEAD。`--pr` なら PR の基点）と修正後（作業ツリー。`--pr` なら PR の最新コミット）の開発サーバーを並べて起動し、ログインした実画面を同じ操作で Playwright で撮って、修正ごとに説明と「修正前／修正後」の画像を並べた 1 枚の比較 HTML（画像は埋め込み）を一時領域に作り、`file://` の URL を返す。撮る画面・操作・説明文は、修正内容からモデルが決める。モデルが自動で使うことはない（`disable-model-invocation: true`）。
 
 ## 関連
 
-- コード：`agent/skills/ui-compare/`（`SKILL.md`・`ui-compare.sh`・`capture.mjs`・`build.mjs`・`template.html`）
-- 移植元：Claude Code 用の `seino914/dotfiles` の `.claude/skills/ui-compare`（2026-11-22 に移植）
+- コード：`agent/skills/ui-compare/`（`SKILL.md`・`prepare-before.sh`・`shoot.mjs`・`build-report.mjs`・`verify-report.mjs`・`lib.mjs`）
+- 移植元：Claude Code 用の `seino914/dotfiles` の `.claude/skills/ui-compare`（2026-11-22 に旧方式を移植。2026-11-28 に移植元のコミット `22e4771`「ui-compare に --pr を足し、PR の基点と最新コミットを比べられるようにする」の時点へ合わせた）
 
 ## 処理
 
-1. モデルが `--base`・撮る URL パス（`--path`。変更されたファイルとルーティングから決める。30 ページまで）・開発サーバーの起動コマンド（`--cmd`。`{port}` を含む）・`--slug`・`--title` を決める
-2. `ui-compare.sh`：
-   - 修正前は `git archive` で一時ディレクトリへ展開し、依存を入れて開発サーバーを起動する（作業ツリー・index・ref には書き込まない）
-   - 修正後は作業ツリーで開発サーバーを起動する。既存の開発サーバーが 1 つ動いていればそれを使い、2 つ以上なら終了コード 3 で中止する（どれを使うかユーザーに聞く）
-   - `flake.nix` があれば devShell 経由で動かす
-3. `capture.mjs`：Chrome を CDP（WebSocket）で操作し、各パス × 幅（既定 375・1280）を撮って変化率を出す
-4. `build.mjs`：`template.html` から比較用の HTML を作る
-5. 開発サーバーはプロセスグループごと止め、作業用の一時ディレクトリは消す
+1. 作業ディレクトリ `/private/tmp/pi-<uid>/<リポジトリのパスを記号に置き換えた名前>/ui-compare/<日付_時刻>/` を作る（`/private/tmp/pi-<uid>` は権限 700）。撮影の仕様・画像・修正前のソース・サーバーのログ・HTML をここにまとめる
+2. 差分（`--pr` なら `gh pr view` と `git fetch origin <base> pull/<番号>/head`・`git merge-base` で決めた PR の差分と本文）から、画面で違いが見える修正を選ぶ。画面に出ない修正は表の節にまとめる
+3. `prepare-before.sh`：基準のソースを `git archive` で作業ディレクトリへ展開し、作業ツリーの `node_modules` を clonefile で複製して、作業ツリーを指す symlink を複製先へ張り替える。未追跡の `.env*` は中身を読まずにリンクする（作業ツリー・index・ref には書き込まない。`--pr` で修正後側が作業ツリーと違うときは、修正後側の展開にも使う）
+4. 開発サーバーを `nohup … &` でバックグラウンドに起動し、ログを作業ディレクトリへ書く。修正後側が作業ツリーで、既に開発サーバーが動いていればそれを使う
+5. `shoot.mjs`：`shots.json` の仕様（ログイン・操作の手順・待ち・切り出し）に沿って、両側を撮る。Playwright は対象リポジトリの `node_modules` から読み、無ければ `nix build nixpkgs#playwright-driver` で取る（`lib.mjs`）
+6. `build-report.mjs`：`report.json` の仕様から、画像を埋め込んだ HTML を作る。`verify-report.mjs`：HTML を開いて撮り、壊れた・欠けた画像が無いか確かめる
+7. 自分で起動したサーバーだけを、`lsof -ti tcp:<port> -sTCP:LISTEN` で確かめた PID への `kill <PID>` で止め、展開したソースを消す。HTML・画像・仕様・ログは残す
 
-依存は bash・git・curl・Node（22 以上）・Chrome（既定 `/Applications/Google Chrome.app`。`UI_COMPARE_CHROME` で変えられる）。
+依存は bash・git・curl・lsof・Node・Playwright（対象リポジトリ、無ければ Nix）。`--pr` では `gh` も使う。
 
 ## pi 向けに変えた点（移植元との違い）
 
-- 出力先：Claude Code の一時領域（`/private/tmp/claude-<uid>`）から、それと並ぶ pi の一時領域 `/private/tmp/pi-<uid>/<プロジェクト>/ui-compare/<日付_時刻>_<slug>/` に変えた（この Mac では `/private/tmp/pi-501/`）。フォルダは本人だけが読み書きできる権限（700）で作る。`UI_COMPARE_OUT_DIR` で変えられる
-- `SKILL.md`：`${CLAUDE_SKILL_DIR}`・`allowed-tools`・`model`・`argument-hint` を外した。AskUserQuestion の代わりに「ユーザーに聞いて答えを待つ（ターンを終える）」、`run_in_background` の代わりに「`timeout` を付けない」と書いた。PR を作らないことを明記した
+- 作業ディレクトリ：Claude Code の一時領域（`/private/tmp/claude-<uid>`）から、それと並ぶ pi の一時領域 `/private/tmp/pi-<uid>` に変えた（ガードの `tempRoots` で削除が許される場所）
+- `SKILL.md`：
+  - `${CLAUDE_SKILL_DIR}` を「このスキルのディレクトリ」に、Claude を「エージェント」に、`/ui-compare` を `/skill:ui-compare` にした
+  - `model`・`argument-hint` を外した（引数の書き方は `description` に入れた）
+  - AskUserQuestion の代わりに「ユーザーに聞いて答えを待つ（ターンを終える）」と書いた
+  - pi の bash ツールにはバックグラウンド実行が無いので、`run_in_background` の代わりに `nohup … > <作業ディレクトリ>/before.log 2>&1 &` で起動し、500 のときはそのログを見るようにした
+  - サーバーの停止を、移植元の `kill $(lsof -ti tcp:<port> -sTCP:LISTEN)` から、`lsof` で PID を確かめてから `kill <PID>` する 2 段に変えた（ハーネスのガードは、kill の対象を `$(lsof -ti :<ポート>)` 以外のコマンド置換で組み立てる書き方を止めるため）
+  - Bash ツールの `timeout: 600000` の代わりに「`timeout` を付けない（付けるなら 600 秒以上）」と書いた
+  - テストアカウントの置き場所の例に `AGENTS.md` を足した。PR を作らないことを明記した
+- スクリプト：biome で整形した（引用符・改行だけ）。コメントの Claude・`/ui-compare` の表記を直した。処理は移植元と同じ
 
 ## 既知の制約
 
-- 修正前側には git 管理外のもの（LFS の実体・submodule・ビルド済みの `dist/` 等）が無いので、修正前側だけ欠けたりエラーになったりしうる
+- 修正前側は git 管理外のもの（ビルド済みのファイル・LFS の実体・submodule）を持たない。依存は作業ツリーの `node_modules` の複製なので、基準と今とで依存が変わっていると修正前側が動かないことがある
 - 修正後側の開発サーバーは作業ツリーで動くので、キャッシュ（`.next/` 等）を作り、`next-env.d.ts` 等を書き換えることがある
-- 出力は一時領域なので再起動等で消える
+- 修正前と修正後で同じ開発用 DB を見るので、マイグレーションによる違いは写らない
+- 出力は一時領域なので再起動等で消える。HTML は画像を埋め込むので 1〜3MB になる
 
-## 確認したこと（2026-11-22）
+## 確認したこと（2026-11-28）
 
-- スクリプトの構文（`bash -n`）と `--help` の表示
-- 実際の撮影の通し確認は未確認（使い捨てのリポジトリでのコミットを作れなかったため）。初回はユーザーが実際のプロジェクトで試す
+- スクリプトの構文（`bash -n`・`node --check`）と biome
+- 実際の撮影の通し確認は pi では未確認（移植元の Claude Code では使われている）。初回はユーザーが実際のプロジェクトで試す
