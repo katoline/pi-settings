@@ -1,7 +1,7 @@
 {
   "workRoots": ["~/Dev/kaishi", "~/Dev/seino914", "~/Dev/hobby", "~/Dev/humanoid"],
   "tempRoots": ["$TMPDIR", "/tmp/claude-*", "/tmp/pi-*"],
-  "protectedGlobalPaths": ["~/Dev/seino914/dotfiles"],
+  "protectedGlobalPaths": ["~/Dev/seino914/dotfiles", "~/Dev/kaishi/ubuntu-dotfiles"],
   "protectedHarnessPaths": ["~/.pi/agent"],
   "defaultBranches": ["main", "master"],
   "selectModelOnStartup": false,

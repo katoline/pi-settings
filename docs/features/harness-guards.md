@@ -33,7 +33,7 @@ pi が実行しようとするツール呼び出し（bash・read・write・edit
 | 削除 | 作業ルートと一時領域の外の `rm` / `rmdir` / `unlink` / `shred` / `trash`、`find -delete` / `-exec rm`、`rsync --delete`、`cd` と組み合わせた削除、`xargs` 経由の削除、変数やコマンド置換で組み立てたパスの削除 | |
 | プロセス停止 | `pkill` / `killall` / `fuser -k`、PID（2 以上の数字）と `$(lsof -ti :ポート)` 以外の `kill` | |
 | インストール | `sudo` などの権限昇格（`!` の案内の代わりに、実行してほしいコマンドをユーザーに示すよう案内）。`brew install` / `upgrade` / `uninstall` / `reinstall` / `tap` / `untap` / `bundle`（`bundle check` / `list` / `dump` は許可。`--file <path>` は読み飛ばして判定）、`npm` / `pnpm` / `yarn` / `bun` の `-g`、`pip --user`、`pipx`、`uv tool`、`cargo` / `go` / `gem install`、`nix profile`、`nix-env`、`nix-channel`、`home-manager switch`、`nixos-rebuild`、`darwin-rebuild`（`switch` / `activate` / `rollback` / `edit`）、`curl … \| sh` | あり（`sudo` を除く） |
-| 保護パス | `~/Dev/seino914/dotfiles`（グローバル環境）と `~/.pi/agent` への書き込み（リダイレクト先、`rm` / `mv` / `cp` / `tee` / `sed` などの引数）。作業ディレクトリがその内側なら許可 | あり |
+| 保護パス | `~/Dev/seino914/dotfiles`（Mac のグローバル環境）・`~/Dev/kaishi/ubuntu-dotfiles`（Ubuntu のグローバル環境）と `~/.pi/agent` への書き込み（リダイレクト先、`rm` / `mv` / `cp` / `tee` / `sed` などの引数）。作業ディレクトリがその内側なら許可 | あり |
 | 秘密情報 | 秘密ファイル（`.env`・秘密鍵・`auth.json` など。`.env.example` などのテンプレートは除く）の読み取り・出力・変更、環境変数の一覧（`env`・`printenv`・`export -p`・`set` など）、秘密を持つ変数の出力 | |
 | ファイルツール | write / edit の、既定ブランチ上でのリポジトリ内の編集と `.git` の中への書き込み。read / write / edit / grep / find / ls の秘密ファイル | |
 | 解析不能 | 構文を解析できないコマンド（クォートの閉じ忘れなど）、`eval` や変数で組み立てた `sh -c` | |
@@ -67,7 +67,7 @@ bash からの `gh pr merge`・`gh api` の `/pulls/<番号>/merge`・`gh pr cre
 | --- | --- | --- |
 | `workRoots` | `~/Dev/kaishi`・`~/Dev/seino914`・`~/Dev/hobby`・`~/Dev/humanoid` | 削除を許す作業ルート（ルート自身は含まない） |
 | `tempRoots` | `$TMPDIR`・`/tmp/claude-*`・`/tmp/pi-*` | 削除を許す一時領域。`/tmp/pi-<uid>` は pi の一時領域（ui-compare スキルの出力先）。ルート自身は含まない |
-| `protectedGlobalPaths` | `~/Dev/seino914/dotfiles` | 開発中に変更させないグローバル環境（作業ディレクトリがその内側なら許可） |
+| `protectedGlobalPaths` | `~/Dev/seino914/dotfiles`・`~/Dev/kaishi/ubuntu-dotfiles` | 開発中に変更させないグローバル環境（作業ディレクトリがその内側なら許可）。Mac と Ubuntu の両方の dotfiles を並べている（自分の環境に無いパスは判定に影響しない） |
 | `protectedHarnessPaths` | `~/.pi/agent` | ハーネスと認証情報の置き場所（同上。設定の編集はリポジトリのほうで行う） |
 | `defaultBranches` | `main`・`master` | 既定ブランチとして扱う名前 |
 
