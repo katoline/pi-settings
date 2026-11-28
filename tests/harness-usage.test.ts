@@ -59,7 +59,7 @@ test("formatUsd は小数 2 桁に丸める", () => {
 });
 
 test("Anthropic の表示文言", () => {
-  assert.equal(formatAnthropicStatus(0.42), "Anthropic このセッション $0.42");
+  assert.equal(formatAnthropicStatus(0.42), "Anthropic $0.42");
   assert.ok(formatAnthropicDetail(0).startsWith("Anthropic API: このセッション $0.00"));
   assert.ok(!formatAnthropicDetail(0.5).includes("うちサブエージェント"));
   assert.ok(
@@ -89,7 +89,7 @@ test("parses Codex 5-hour and weekly windows without assuming order", () => {
     ["7d", "5h"],
   );
   assert.equal(windows?.[1]?.usedPercent, 41);
-  assert.equal(formatCodexStatus(windows ?? []), "Codex 5h 41% 7d 9%");
+  assert.equal(formatCodexStatus(windows ?? []), "Codex 5h:41% · 7d:9%");
 });
 
 test("shows a non-weekly Codex window when 5h and weekly are absent", () => {
@@ -100,7 +100,7 @@ test("shows a non-weekly Codex window when 5h and weekly are absent", () => {
     },
   });
   assert.equal(windows?.[0]?.id, "30d");
-  assert.equal(formatCodexStatus(windows ?? []), "Codex 30d 0%");
+  assert.equal(formatCodexStatus(windows ?? []), "Codex 30d:0%");
 });
 
 test("parses OpenCode Go used percentages", () => {
@@ -111,7 +111,7 @@ test("parses OpenCode Go used percentages", () => {
       monthly: { status: "rate-limited", percent: 91, resetsAt: "2026-11-20T05:32:10.000Z" },
     },
   });
-  assert.equal(formatGoStatus(windows ?? []), "Go 5h 42% 7d 17% 30d 100%!");
+  assert.equal(formatGoStatus(windows ?? []), "OpenCode 5h:42% · 7d:17% · 30d:100%!");
 });
 
 test("marks only the exhausted Codex window as limited", () => {
@@ -127,7 +127,7 @@ test("marks only the exhausted Codex window as limited", () => {
       },
     },
   });
-  assert.equal(formatCodexStatus(windows ?? []), "Codex 5h 20% 7d 100%!");
+  assert.equal(formatCodexStatus(windows ?? []), "Codex 5h:20% · 7d:100%!");
 });
 
 test("marks every Codex window as limited when blocked with no exhausted window", () => {
@@ -142,7 +142,7 @@ test("marks every Codex window as limited when blocked with no exhausted window"
       },
     },
   });
-  assert.equal(formatCodexStatus(windows ?? []), "Codex 5h 20%! 7d 30%!");
+  assert.equal(formatCodexStatus(windows ?? []), "Codex 5h:20%! · 7d:30%!");
 });
 
 const child = (model: string, cost: number) => ({
@@ -269,15 +269,15 @@ test("registerUsage: フッターの Anthropic の額に、プロバイダーが
     await tick();
     handlers.get("turn_end")?.({}, anthropic.ctx);
     assert.deepEqual(fetched.sort(), ["codex", "go"]);
-    assert.equal(anthropic.statuses.at(-1), "Codex ! │ Go ! │ Anthropic このセッション $0.35");
+    assert.equal(anthropic.statuses.at(-1), "Codex ! │ OpenCode ! │ Anthropic $0.35");
 
     const codex = usageCtx("openai-codex");
     handlers.get("model_select")?.({}, codex.ctx);
-    assert.equal(codex.statuses.at(-1), "Codex ! │ Go !");
+    assert.equal(codex.statuses.at(-1), "Codex ! │ OpenCode !");
 
     const none = usageCtx(undefined);
     handlers.get("turn_end")?.({}, none.ctx);
-    assert.equal(none.statuses.at(-1), "Codex ! │ Go !");
+    assert.equal(none.statuses.at(-1), "Codex ! │ OpenCode !");
   } finally {
     // setInterval を止める
     handlers.get("session_shutdown")?.({}, anthropic.ctx);
@@ -290,7 +290,7 @@ test("registerUsage: /usage は Anthropic の行（子の分の注記つき）�
   await commands.get("usage")?.("", ctx);
   assert.equal(notices.length, 1);
   const lines = notices[0]?.split("\n") ?? [];
-  assert.deepEqual(lines.slice(0, 3), ["Usage", "Codex: no codex", "Go: no go"]);
+  assert.deepEqual(lines.slice(0, 3), ["Usage", "Codex: no codex", "OpenCode: no go"]);
   assert.ok(
     lines[3]?.startsWith("Anthropic API: このセッション $0.35（うちサブエージェント $0.25。"),
     String(lines[3]),

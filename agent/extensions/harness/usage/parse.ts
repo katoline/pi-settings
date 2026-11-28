@@ -144,8 +144,8 @@ function windowById(windows: UsageWindow[], id: UsageWindow["id"]): UsageWindow 
 }
 
 function formatWindowSlot(window: UsageWindow | undefined, label: string): string {
-  if (!window) return `${label} —`;
-  return `${label} ${formatPercent(window.usedPercent)}${window.limited ? "!" : ""}`;
+  if (!window) return `${label}:—`;
+  return `${label}:${formatPercent(window.usedPercent)}${window.limited ? "!" : ""}`;
 }
 
 /**
@@ -156,10 +156,10 @@ export function formatCodexStatus(windows: UsageWindow[]): string {
   const fiveHour = windowById(windows, "5h");
   const weekly = windowById(windows, "7d");
   if (fiveHour || weekly) {
-    return `Codex ${formatWindowSlot(fiveHour, "5h")} ${formatWindowSlot(weekly, "7d")}`;
+    return `Codex ${formatWindowSlot(fiveHour, "5h")} · ${formatWindowSlot(weekly, "7d")}`;
   }
   if (windows.length === 0) return "Codex —";
-  return `Codex ${windows.map((window) => formatWindowSlot(window, window.label)).join(" ")}`;
+  return `Codex ${windows.map((window) => formatWindowSlot(window, window.label)).join(" · ")}`;
 }
 
 /**
@@ -192,7 +192,7 @@ export function formatUsd(value: number): string {
 }
 
 export function formatAnthropicStatus(cost: number): string {
-  return `Anthropic このセッション ${formatUsd(cost)}`;
+  return `Anthropic ${formatUsd(cost)}`;
 }
 
 /**
@@ -208,5 +208,9 @@ export function formatAnthropicDetail(cost: number, subagentCost = 0): string {
 }
 
 export function formatGoStatus(windows: UsageWindow[]): string {
-  return `Go ${formatWindowSlot(windowById(windows, "5h"), "5h")} ${formatWindowSlot(windowById(windows, "7d"), "7d")} ${formatWindowSlot(windowById(windows, "30d"), "30d")}`;
+  return `OpenCode ${[
+    formatWindowSlot(windowById(windows, "5h"), "5h"),
+    formatWindowSlot(windowById(windows, "7d"), "7d"),
+    formatWindowSlot(windowById(windows, "30d"), "30d"),
+  ].join(" · ")}`;
 }

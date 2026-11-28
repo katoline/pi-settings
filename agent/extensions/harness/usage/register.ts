@@ -207,8 +207,8 @@ function formatStatus(state: UsageState, anthropicCost: number | undefined): str
     state.go.kind === "ready"
       ? formatGoStatus(state.go.data)
       : state.go.kind === "loading"
-        ? "Go …"
-        : "Go !";
+        ? "OpenCode …"
+        : "OpenCode !";
   const base = `${codex} │ ${go}`;
   return anthropicCost === undefined ? base : `${base} │ ${formatAnthropicStatus(anthropicCost)}`;
 }
@@ -235,7 +235,7 @@ function formatDetails(
     else lines.push(`${title}: ${state.message}`);
   };
   add("Codex", state.codex);
-  add("Go", state.go);
+  add("OpenCode", state.go);
   lines.push(formatAnthropicDetail(anthropicCost, children.byProvider.anthropic?.cost ?? 0));
   lines.push(formatSubagentDetail(children));
   return lines.join("\n");
