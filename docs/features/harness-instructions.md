@@ -2,11 +2,11 @@
 
 ## 概要
 
-pi への固定の指示（作業の約束事）を、`AGENTS.md`（コンテキストファイル）ではなく、拡張 `harness` がシステムプロンプトの `<harness>` セクションに差し込んで渡す（フェーズ 2）。完了の合図（最終応答の最後の 1 行「## ✅ 作業完了」）はモデルに書かせず、拡張が書き足す。Codex・OpenCode Go・Anthropic API のどのモデルが読んでも通じる書き方にしている。
+pi への固定の指示（作業の約束事）を、`AGENTS.md`（コンテキストファイル）ではなく、拡張 `harness` がシステムプロンプトの `<harness>` セクションに差し込んで渡す（フェーズ 2）。完了の合図（最終応答の先頭行「## ✅ 作業完了」）はモデルに書かせず、拡張が書き足す。Codex・OpenCode Go・Anthropic API のどのモデルが読んでも通じる書き方にしている。
 
 ## 関連
 
-- コード：`agent/extensions/harness/instructions/`（`main.md`・`subagent.md`・`load.ts`・`register.ts`）、`agent/extensions/harness/output/`（`final-line.ts`・`register.ts`）
+- コード：`agent/extensions/harness/instructions/`（`main.md`・`subagent.md`・`load.ts`・`register.ts`）、`agent/extensions/harness/output/`（`done-marker.ts`・`register.ts`）
 - テスト：`tests/harness-instructions.test.ts`・`tests/harness-output.test.ts`・`tests/harness-e2e-subagent.test.ts`（書き込み可の子が成功したときの合図）
 - 決定：[002](../decisions/002-provider-neutral-instructions.md)（プロバイダーに依存しない 1 本）、[003](../decisions/003-auto-pr-and-merge-policy.md)（PR とマージ）、[011](../decisions/011-no-worktree.md)（worktree を使わない）
 - 計画：[plan/phase-2-instructions-output.md](../plan/phase-2-instructions-output.md)（完了）
@@ -46,7 +46,7 @@ pi への固定の指示（作業の約束事）を、`AGENTS.md`（コンテキ
 
 ## 完了の合図
 
-`message_end` で、メインの assistant の確定メッセージの最後の 1 行を「## ✅ 作業完了」にする。
+`message_end` で、メインの assistant の確定メッセージの先頭に「## ✅ 作業完了」を置く（`done-marker.ts`）。セッションの作業ログと完了報告の文章の境目が分かるようにするため、本文の後にではなく先頭に置く（2026-11-29 に変更）。
 
 付ける条件：その依頼の中で、成果物を作る操作が成功している、**またはその依頼の中で計画の完了報告（`plan_report`）を出した**（`rt.planCompleted`。新しいユーザーの依頼の開始と、計画の確定で戻る）。ただし、確定した計画を自律で進めている間（未着手・進行中の項目が残り、一時停止していない。自律ループの途中の応答）は付けない。一時停止中・計画なし・完了済みのときは、通常の条件で付く。
 
@@ -58,7 +58,7 @@ pi への固定の指示（作業の約束事）を、`AGENTS.md`（コンテキ
 
 リセットは、依頼の実行が始まるとき（`before_agent_start` の `messageType === "user"`）。`input` は実行中のステア・後続メッセージでもキュー投入時に発火するため、リセットには使わない。
 
-付けない：assistant 以外のメッセージ、`stopReason` が error / aborted / toolUse、ツール呼び出しを含むメッセージ、すでに最後の行が合図のもの、サブエージェント、成果物を作る操作が無かった依頼（質問への回答など）。
+付けない：assistant 以外のメッセージ、`stopReason` が error / aborted / toolUse、ツール呼び出しを含むメッセージ、すでに先頭行が合図のもの、サブエージェント、成果物を作る操作が無かった依頼（質問への回答など）。
 
 ## 既知の制約
 

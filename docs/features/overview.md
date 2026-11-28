@@ -70,7 +70,7 @@ sequenceDiagram
     Note over H: usage: フッターを更新する
   end
   Pi->>H: message_end
-  Note over H: output: 条件を満たせば、最終行に「作業完了」の合図を付ける
+  Note over H: output: 条件を満たせば、最終応答の先頭に「作業完了」の合図を置く
   Pi->>H: agent_before_settle
   Note over H: flow: 計画が未完了なら続けさせる<br/>（隠しメッセージ harness-continue で次の項目を促す）
   Pi->>H: agent_settled

@@ -12,7 +12,7 @@ import {
 } from "../agent/extensions/harness/flow/plan.ts";
 import { type FlowDeps, registerFlow } from "../agent/extensions/harness/flow/register.ts";
 import type { Runtime } from "../agent/extensions/harness/lib/runtime.ts";
-import { FINAL_LINE } from "../agent/extensions/harness/output/final-line.ts";
+import { DONE_MARKER } from "../agent/extensions/harness/output/done-marker.ts";
 import { registerOutput } from "../agent/extensions/harness/output/register.ts";
 import type { ChildResult } from "../agent/extensions/harness/subagent/child.ts";
 import type { RunOutcome } from "../agent/extensions/harness/subagent/run.ts";
@@ -202,7 +202,7 @@ function setup(o: SetupOptions = {}) {
     const r = (await emit("message_end", {
       message: { role: "assistant", content: [{ type: "text", text: "報告" }], stopReason: "stop" },
     })) as { message: { content: { text: string }[] } } | undefined;
-    return r?.message.content.at(-1)?.text.endsWith(FINAL_LINE) ?? false;
+    return (r?.message.content.at(-1)?.text.trimStart().split("\n")[0] ?? "") === DONE_MARKER;
   };
   const lastSaved = () =>
     appended.filter((e) => e.type === "harness-plan").at(-1)?.data as Plan | null | undefined;

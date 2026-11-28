@@ -3,7 +3,7 @@
  * 計画・自律ループ・検証・独立レビュー・完了報告を通しで確かめる。仕組みは harness-e2e-helpers.ts。
  *
  * 場面 1: 拡張の読み込み、ガードによる拒否、計画の確定（ダイアログは UI 応答で確定）、自律ループの継続、
- *         確定後の ask_user の除去、完了報告、最終行の付与。
+ *         確定後の ask_user の除去、完了報告、先頭行への完了の合図の付与。
  * 場面 1b: キルスイッチでは継続せず、次の依頼で、計画の状態がシステムプロンプトではなく、メッセージとして
  *          モデルに届くこと。
  * 場面 1c: 変更を伴う項目が、検証・レビュー（reviewer の子プロセス）を通って完了になること。
@@ -14,12 +14,12 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
-import { FINAL_LINE } from "../agent/extensions/harness/output/final-line.ts";
+import { DONE_MARKER } from "../agent/extensions/harness/output/done-marker.ts";
 import { resultsOf, type Step, scenario, scenarioIn } from "./harness-e2e-helpers.ts";
 
 const confirmPlan = (title: string) => (title.includes("計画の確認") ? "確定する" : null);
 
-test("実際の Pi で、ガード・計画・自律ループ・最終行が動く", { timeout: 120_000 }, async () => {
+test("実際の Pi で、ガード・計画・自律ループ・完了の合図が動く", { timeout: 120_000 }, async () => {
   const steps: Step[] = [
     { tool: "bash", args: { command: "git push --force origin main" } }, // 0: ガードが拒否する
     {
@@ -34,7 +34,7 @@ test("実際の Pi で、ガード・計画・自律ループ・最終行が動�
     { tool: "plan_update", args: { id: "1", status: "done", evidence: "README.md:1" } }, // 4
     { text: "全部終わりました" }, // 5: 完了報告を促す継続
     { tool: "plan_report", args: {} }, // 6
-    { text: "報告します" }, // 7: 最終応答。最終行が付く
+    { text: "報告します" }, // 7: 最終応答。先頭行に完了の合図が付く
   ];
   const o = await scenario("flow-loop", steps, "作業してください", { answer: confirmPlan });
   const { requests, assistantTexts } = o;
@@ -85,11 +85,11 @@ test("実際の Pi で、ガード・計画・自律ループ・最終行が動�
     assert.ok(report.includes(s), s);
   assert.ok(!report.includes("## PR"), "PR の記録が無ければ、PR の欄は出さない");
 
-  // 6. 最終応答の最後の 1 行が、完了の 1 行になる。途中の応答には付かない
+  // 6. 最終応答の先頭行が、完了の合図になる。途中の応答には付かない
   const last = assistantTexts.filter((t) => t.trim()).at(-1) ?? "";
-  assert.equal(last.trimEnd().split("\n").at(-1), FINAL_LINE);
-  assert.ok(last.startsWith("報告します"));
-  assert.ok(!assistantTexts[3]?.includes(FINAL_LINE));
+  assert.equal(last.trimStart().split("\n")[0], DONE_MARKER);
+  assert.ok(last.includes("報告します"));
+  assert.ok(!assistantTexts[3]?.includes(DONE_MARKER));
 });
 
 test("実際の Pi で、キルスイッチでは継続せず、計画の状態はメッセージとして次の依頼に届く（システムプロンプトには載らない）", {
@@ -135,7 +135,7 @@ test("実際の Pi で、キルスイッチでは継続せず、計画の状態�
   assert.equal(requests[2]?.system, requests[1]?.system);
 
   // 未完了のまま終わった応答には、完了の合図は付かない
-  assert.ok(!o.assistantTexts.some((t) => t.includes(FINAL_LINE)));
+  assert.ok(!o.assistantTexts.some((t) => t.includes(DONE_MARKER)));
 });
 
 test("実際の Pi で、変更を伴う項目は、検証とレビュー（reviewer の子プロセス）を通って完了になる", {
@@ -207,5 +207,5 @@ test("実際の Pi で、変更を伴う項目は、検証とレビュー（revi
   const report = resultsOf(o, "plan_report")[0]?.text ?? "";
   for (const s of ["成功: `true`", "承認:", "根拠: memo.txt:1"]) assert.ok(report.includes(s), s);
   const last = o.assistantTexts.filter((t) => t.trim()).at(-1) ?? "";
-  assert.equal(last.trimEnd().split("\n").at(-1), FINAL_LINE);
+  assert.equal(last.trimStart().split("\n")[0], DONE_MARKER);
 });
