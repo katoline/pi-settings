@@ -8,7 +8,7 @@ pi-settings の計画・決定事項・機能の仕様・設定の詳細をま�
 | --- | --- | --- |
 | [plan/](plan/README.md) | 取り込み計画（フェーズごとのタスク・完了条件・状態）と、音声入力の計画 | 次に何をするか、作業の範囲を知りたいとき |
 | [decisions/](decisions/README.md) | 決定記録（何を・なぜ決めたか・却下した案） | 方針の理由を知りたいとき。方針と食い違う変更をする前 |
-| [features/](features/README.md) | 今ある機能の仕様（挙動・処理・既知の制約・関連ファイル） | 機能を変更・調査するとき |
+| [features/](features/README.md) | 今ある機能の仕様（挙動・処理・既知の制約・関連ファイル）。全体の動きの図は [features/overview.md](features/overview.md) | 機能を変更・調査するとき。全体像をつかみたいとき |
 | [setup/](setup/README.md) | シンボリックリンク・設定ファイル・プロバイダーの認証など、環境の細部 | 環境を作る・直すとき |
 | [reference/](reference/README.md) | 外部の調査結果（取り込み元のリポジトリ、pi の API の要点） | 実装の参考が要るとき |
 
