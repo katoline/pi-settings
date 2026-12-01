@@ -17,6 +17,7 @@ pi coding agent（`@earendil-works/pi-coding-agent` 1.5.2）の個人設定と�
 | 利用状況と要約 | フッターに使用率や使用額を出し、`/usage` でまとめて見られます。会話の要約は日本語で作り直します | [usage.md](docs/features/usage.md)・[harness-compaction.md](docs/features/harness-compaction.md) |
 | /exit | `/quit` と同じ終了処理を `/exit` でも呼べます | [exit.md](docs/features/exit.md) |
 | /clear | 会話を空にして新しいセッションを始めます（`/new` と同じ） | [clear.md](docs/features/clear.md) |
+| iPhone への通知 | 応答が終わって入力待ちになったときと、実行中に確認ダイアログが出たときに、dotfiles の通知フック（`~/.claude/hooks/notify.sh`）で iPhone へ通知します | [notify.md](docs/features/notify.md) |
 | git-pull スキル | `/skill:git-pull` で、リポジトリをデフォルトブランチに切り替えて最新にします | [git-pull-skill.md](docs/features/git-pull-skill.md) |
 | ui-compare スキル | `/skill:ui-compare` で、修正前後の開発サーバーのログインした画面を同じ操作で撮り、修正ごとに説明と前後の画像を並べた比較レポート（HTML）を作ります。`--pr` で PR の前後も比べられます | [ui-compare-skill.md](docs/features/ui-compare-skill.md) |
 | nix-setup スキル | `/skill:nix-setup` で、TypeScript プロジェクトに Nix の devShell・direnv・Biome・CI・Dependabot などを用意します | [nix-setup.md](docs/features/nix-setup.md) |

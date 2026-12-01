@@ -15,6 +15,7 @@
 | 要約（compaction） | [harness-compaction.md](harness-compaction.md) | 拡張（フェーズ 6。`session_before_compact`） | `agent/extensions/harness/compaction/` |
 | /exit | [exit.md](exit.md) | 拡張 | `agent/extensions/exit/` |
 | /clear | [clear.md](clear.md) | 拡張 | `agent/extensions/clear/` |
+| iPhone への通知 | [notify.md](notify.md) | 拡張（`agent_settled`・`ui_prompt_start` で dotfiles の notify.sh を呼ぶ） | `agent/extensions/notify/` |
 | PR の作成・依頼ゲートつきマージ | [harness-pr.md](harness-pr.md) | 拡張（フェーズ 5。`harness_pr_create`・`harness_pr_merge`） | `agent/extensions/harness/flow/pr.ts`・`pr-tools.ts`・`tools.ts` |
 | git-pull スキル | [git-pull-skill.md](git-pull-skill.md) | スキル（`/skill:git-pull` でのみ起動） | `agent/skills/git-pull/` |
 | ui-compare スキル | [ui-compare-skill.md](ui-compare-skill.md) | スキル（`/skill:ui-compare` でのみ起動） | `agent/skills/ui-compare/` |

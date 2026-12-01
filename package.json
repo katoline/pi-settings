@@ -16,7 +16,8 @@
     "extensions": [
       "./agent/extensions/clear/index.ts",
       "./agent/extensions/exit/index.ts",
-      "./agent/extensions/harness/index.ts"
+      "./agent/extensions/harness/index.ts",
+      "./agent/extensions/notify/index.ts"
     ],
     "skills": [
       "./agent/skills"
