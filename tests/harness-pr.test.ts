@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
@@ -367,6 +367,21 @@ async function makeRepo() {
   return { bare, work };
 }
 
+/** 親ディレクトリの直下に、同じ origin から clone した repo-a と repo-b を並べる */
+async function makeSiblingRepos() {
+  const { bare } = await makeRepo();
+  const parent = mkdtempSync(path.join(tmp, "parent-"));
+  const a = path.join(parent, "repo-a");
+  const b = path.join(parent, "repo-b");
+  for (const clone of [a, b]) {
+    await git(parent, "clone", bare, clone);
+    await git(clone, "config", "commit.gpgsign", "false");
+    await git(clone, "remote", "set-url", "origin", "https://github.com/o/r.git");
+    await git(clone, "config", `url.${bare}.pushInsteadOf`, "https://github.com/o/r.git");
+  }
+  return { parent, bare, a, b };
+}
+
 type PrTiming = { checkPollMs?: number; checkTimeoutMs?: number; noChecksGraceMs?: number };
 
 interface Harness {
@@ -692,6 +707,60 @@ test("harness_pr_create: push に失敗したら、PR は作らない", async ()
   );
 });
 
+test("harness_pr_create: cwd が git のリポジトリでなくても、配下にリポジトリが 1 つだけなら自動で PR を作る", async () => {
+  const { work } = await makeRepo();
+  await branchOff(work);
+  // 親には origin.git（bare で .git を持たない）と work がある。配下のリポジトリは work だけ
+  const h = harness(path.dirname(work), { gh: createGh });
+  const r = await call(h, "harness_pr_create", { title: "x を追加" });
+  assert.notEqual(r.isError, true);
+  assert.ok(textOf(r).includes(PR_URL), textOf(r));
+  assert.ok(h.ghCalls.some((a) => a[0] === "pr" && a[1] === "create"));
+  // work のブランチが push されている
+  assert.ok(
+    (await git(work, "rev-parse", "--abbrev-ref", "feat/x@{upstream}")) === "origin/feat/x",
+  );
+});
+
+test("harness_pr_create: 親の配下に複数のリポジトリがあるときは、作らずに path の指定を促す", async () => {
+  const { parent, a, b } = await makeSiblingRepos();
+  const h = harness(parent, { gh: createGh });
+  const r = await call(h, "harness_pr_create", { title: "t" });
+  assert.equal(r.isError, true);
+  const text = textOf(r);
+  assert.ok(text.includes("複数のリポジトリ"), text);
+  assert.ok(text.includes(a), text);
+  assert.ok(text.includes(b), text);
+  assert.deepEqual(h.ghCalls, []);
+});
+
+test("harness_pr_create: 親から path を指定すれば PR を作れる（リポジトリの内側のディレクトリでもよい）", async () => {
+  const { parent, a } = await makeSiblingRepos();
+  await branchOff(a);
+  const h = harness(parent, { gh: createGh });
+  // cwd（親）のリポジトリの検証は、別のリポジトリの PR 本文には載せない
+  h.setPlan(verified(done(confirmedPlan())));
+  const r = await call(h, "harness_pr_create", { title: "x を追加", path: "repo-a" });
+  assert.notEqual(r.isError, true);
+  assert.ok(textOf(r).includes(PR_URL), textOf(r));
+  const create = h.ghCalls.find((x) => x[0] === "pr" && x[1] === "create") as string[];
+  assert.ok(create);
+  const body = create[create.indexOf("--body") + 1] ?? "";
+  assert.ok(body.includes("**未検証**"), body);
+  assert.ok(!body.includes("成功: `c`"), body);
+  assert.ok(h.ghCalls.some((x) => x[0] === "pr" && x[1] === "create"));
+
+  // リポジトリの内側（サブディレクトリ）を指定しても、そのリポジトリのルートで動く
+  mkdirSync(path.join(a, "sub"));
+  const before = h.ghCalls.length;
+  const inside = await call(h, "harness_pr_create", { title: "x を追加", path: "repo-a/sub" });
+  assert.notEqual(inside.isError, true);
+  assert.ok(
+    h.ghCalls.slice(before).some((x) => x[0] === "pr" && x[1] === "create"),
+    textOf(inside),
+  );
+});
+
 // ---- 偽の pi・ctx: ツール一覧の出し入れとマージ ----
 
 test("harness_pr_merge: 依頼の無い実行ではツール一覧に無く、依頼のある実行でだけ出る", async () => {
@@ -983,6 +1052,21 @@ test("harness_pr_merge: 許可すれば `gh pr merge <番号> --merge` を、--d
   assert.match(textOf(r), /ブランチは削除していません/);
   // 計画が無ければ記録しない
   assert.equal(h.saved.length, 0);
+});
+
+test("harness_pr_merge: 親から path を指定すればマージできる（計画のゲートは効かせず注意だけにする）", async () => {
+  const { parent, a } = await makeSiblingRepos();
+  await branchOff(a);
+  const h = harness(parent, { gh: mergeGh({ checks: "[]", branch: "feat/x" }) });
+  await emit(h, "session_start", { reason: "startup" });
+  await say(h, "マージして");
+  // 確定済みで検証も項目も未達の計画。cwd（親）のリポジトリを基準にした検証・指紋は、
+  // 別のリポジトリでは意味を持たないので、ゲートを効かせず注意だけにする
+  h.setPlan(confirmedPlan());
+  const r = await call(h, "harness_pr_merge", { number: 7, path: "repo-a" });
+  assert.notEqual(r.isError, true);
+  assert.deepEqual(merged(h), [["pr", "merge", "7", "--merge"]]);
+  assert.match(h.confirms[0]?.message ?? "", /作業ブランチのものではありません/);
 });
 
 test("harness_pr_merge: 計画が確定済みで PR のブランチが今のブランチなら、ゲートを通り、plan.prs にマージ済みで記録する", async () => {
