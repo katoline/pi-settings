@@ -1,6 +1,7 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { nextMergeRequested } from "../guards/merge.ts";
+import { chooseRepo } from "../lib/repos.ts";
 import type { Runtime } from "../lib/runtime.ts";
 import { type Plan, type PrRecord, recordPr } from "./plan.ts";
 import {
@@ -114,6 +115,11 @@ export function registerPrTools(
     const r = await git(cwd, args);
     return r.code === 0 ? r.stdout.trim() : "";
   };
+  const toplevel = async (dir: string) =>
+    (await out(dir, ["rev-parse", "--show-toplevel"])) || null;
+  /** 対象リポジトリのルートを決める（path 指定 → cwd → cwd の配下の探索。lib/repos.ts）*/
+  const resolveTarget = (cwd: string, path: string | undefined) =>
+    chooseRepo({ cwd, path, home: rt.home, toplevel });
 
   /** 既定ブランチの名前(origin/HEAD の指す先、無ければ設定の候補のうち origin にあるもの) */
   async function defaultBranches(root: string): Promise<{ names: Set<string>; base: string }> {
@@ -159,19 +165,27 @@ export function registerPrTools(
     name: "harness_pr_create",
     label: "PR を作成・更新",
     description:
-      "今の作業ブランチを push し(`git push -u origin <ブランチ>`。force はしない)、PR を作る。すでにあれば更新する。確認は出さない。本文は、コミットの一覧と計画の直近の検証結果から、概要・変更点・確認方法の固定の形で作る(生成部分は harness のマーカーで囲み、更新では、その外側に書かれた内容を残す)。先にコミットを済ませておく(未コミットの変更があると拒否する)。既定ブランチ上・detached HEAD・git の外では使えない。PR を作る前に、既定ブランチが GitHub で保護されているかを確かめ、未保護なら結果に知らせる(設定はしない)。",
+      "今の作業ブランチを push し(`git push -u origin <ブランチ>`。force はしない)、PR を作る。すでにあれば更新する。確認は出さない。本文は、コミットの一覧と計画の直近の検証結果から、概要・変更点・確認方法の固定の形で作る(生成部分は harness のマーカーで囲み、更新では、その外側に書かれた内容を残す)。先にコミットを済ませておく(未コミットの変更があると拒否する)。既定ブランチ上・detached HEAD・git の外では使えない。PR を作る前に、既定ブランチが GitHub で保護されているかを確かめ、未保護なら結果に知らせる(設定はしない)。cwd が git のリポジトリでなくても、path で対象のリポジトリを指定するか、cwd の配下にリポジトリが 1 つだけあれば、そこで作れる。",
     parameters: Type.Object({
       title: Type.String({ description: "PR の題名(1 つの目的)" }),
       summary: Type.Optional(
         Type.String({ description: "概要(1〜3 文)。省略するとコミットの件名から作る" }),
+      ),
+      path: Type.Optional(
+        Type.String({
+          description:
+            "対象のリポジトリ（ルートか、その内側のディレクトリ）。省略すると、cwd がリポジトリならそこ、そうでなければ cwd の配下（3 階層まで）から探す",
+        }),
       ),
     }),
     executionMode: "sequential",
     async execute(_id, params, _signal, _onUpdate, ctx) {
       const title = params.title.trim();
       if (!title) return fail("題名(title)が空です。");
-      const root = await out(ctx.cwd, ["rev-parse", "--show-toplevel"]);
-      if (!root) return fail("git のリポジトリの外では、PR を作れません。");
+      // ルートが決まらないときは push も gh も呼ばない
+      const choice = await resolveTarget(ctx.cwd, params.path);
+      if (!choice.root) return fail(choice.reason ?? "git のリポジトリの外では、PR を作れません。");
+      const root = choice.root;
       const branch = await out(root, ["branch", "--show-current"]);
       if (!branch) {
         return fail(
@@ -209,7 +223,11 @@ export function registerPrTools(
         return fail(`push に失敗しました: ${pushed.stderr.trim().slice(0, 500)}`);
       }
 
-      const verification = rt.plan?.verifications.at(-1);
+      // 検証は cwd のリポジトリで実行したものなので、対象が別のリポジトリなら本文に載せない
+      // (別リポジトリの検証を、別リポジトリの PR 本文に載せない)
+      const cwdRepo = await toplevel(ctx.cwd);
+      const same = cwdRepo !== null && cwdRepo === root;
+      const verification = same ? rt.plan?.verifications.at(-1) : undefined;
       const generated = buildPrBody({
         ...(params.summary ? { summary: params.summary } : {}),
         commits,
@@ -322,10 +340,16 @@ export function registerPrTools(
     name: PR_MERGE,
     label: "PR をマージ",
     description:
-      "PR をマージする(merge commit。ブランチは消さない)。ユーザーがマージを依頼した実行でだけ使える。CI の完了を待ち(上限時間あり)、CI の失敗・実行中・状態を取得できない、計画の検証・レビューの未達・未着手と進行中の項目があれば止める(計画の最後に置いたマージの項目は、in_progress にしてから呼ぶ。進行中で数えないのは最後の項目だけ)。確認ダイアログで拒否されたら、その実行の中では、呼び直してもダイアログを出さずに止める。マージの前に、ユーザーに確認ダイアログを出し、許可されたときだけ行う(チャットでマージしてよいかを聞き返さない)。番号を省略すると、今のブランチの PR。",
+      "PR をマージする(merge commit。ブランチは消さない)。ユーザーがマージを依頼した実行でだけ使える。CI の完了を待ち(上限時間あり)、CI の失敗・実行中・状態を取得できない、計画の検証・レビューの未達・未着手と進行中の項目があれば止める(計画の最後に置いたマージの項目は、in_progress にしてから呼ぶ。進行中で数えないのは最後の項目だけ)。確認ダイアログで拒否されたら、その実行の中では、呼び直してもダイアログを出さずに止める。マージの前に、ユーザーに確認ダイアログを出し、許可されたときだけ行う(チャットでマージしてよいかを聞き返さない)。番号を省略すると、今のブランチの PR。cwd が git のリポジトリでなくても、path で対象のリポジトリを指定するか、cwd の配下にリポジトリが 1 つだけあれば、そこでマージできる。",
     parameters: Type.Object({
       number: Type.Optional(
         Type.Number({ description: "PR の番号。省略すると、今のブランチの PR" }),
+      ),
+      path: Type.Optional(
+        Type.String({
+          description:
+            "対象のリポジトリ（ルートか、その内側のディレクトリ）。省略すると、cwd がリポジトリならそこ、そうでなければ cwd の配下（3 階層まで）から探す",
+        }),
       ),
     }),
     // 依頼が無い実行では、ツール一覧に出さない(`syncActiveTools`)
@@ -349,8 +373,9 @@ export function registerPrTools(
           "確認用の画面(UI)がないため、マージできません。ユーザーに実行を依頼してください。",
         );
       }
-      const root = await out(ctx.cwd, ["rev-parse", "--show-toplevel"]);
-      if (!root) return fail("git のリポジトリの外です。");
+      const choice = await resolveTarget(ctx.cwd, params.path);
+      if (!choice.root) return fail(choice.reason ?? "git のリポジトリの外です。");
+      const root = choice.root;
       const current = await out(root, ["branch", "--show-current"]);
 
       let number = params.number;
@@ -407,7 +432,11 @@ export function registerPrTools(
       if (waited === "aborted") return fail("中断されたため、マージしません。");
       const checks = waited.state;
 
-      const planApplies = rt.plan?.confirmed === true && info.headRefName === current;
+      // 計画の検証・指紋は cwd のリポジトリを基準にしたものなので、対象が別のリポジトリなら
+      // 意味を持たない(計画が無いのと同じ「注意」だけにする)
+      const cwdRepo = await toplevel(ctx.cwd);
+      const same = cwdRepo !== null && cwdRepo === root;
+      const planApplies = rt.plan?.confirmed === true && same && info.headRefName === current;
       const gate = mergeGate({
         isSubagent: rt.isSubagent,
         hasUI: ctx.hasUI,
