@@ -2,7 +2,7 @@
 
 ## 概要
 
-git と GitHub への書き込みを専用ツールにまとめた機能（フェーズ 5）。PR は確認なしで作り、マージはユーザーが依頼したときだけ、確認ダイアログを出して行う。拡張 `harness` の `flow/` が、メインエージェントにだけ登録する（サブエージェントには登録しない）。bash からの `gh pr create`（別名 `new`）/ `edit` / `merge` と、`gh api` での PR の作成・更新・マージは、ガードが依頼の有無にかかわらず拒否し、このツールへ誘導する（[harness-guards.md](harness-guards.md)）。
+git と GitHub への書き込みを専用ツールにまとめた機能（フェーズ 5）。PR は確認なしで作り、マージはユーザーが依頼したときだけ、確認ダイアログを出して行う。拡張 `harness` の `flow/` が、メインエージェントにだけ登録する（サブエージェントには登録しない）。2 つのツールは、セッションの cwd がリポジトリでない親ディレクトリでも、`path` か配下の探索で対象のリポジトリを決めて動く（[決定 016](../decisions/016-choose-target-repo.md)）。bash からの `gh pr create`（別名 `new`）/ `edit` / `merge` と、`gh api` での PR の作成・更新・マージは、ガードが依頼の有無にかかわらず拒否し、このツールへ誘導する（[harness-guards.md](harness-guards.md)）。
 
 ## 関連
 
@@ -11,14 +11,25 @@ git と GitHub への書き込みを専用ツールにまとめた機能（フ�
   - `pr-tools.ts`（`harness_pr_create`・`harness_pr_merge` と、マージの依頼を数える `input` の購読）
   - `tools.ts`（ツール一覧の出し入れ `syncActiveTools`）
   - `plan.ts`（`PrRecord`・`recordPr`）、`report.ts`（完了報告の PR の欄）
-- テスト：`tests/harness-pr.test.ts`（ゲート・本文・保護の判定。実際の git と bare の origin。偽の pi・ctx）
-- 決定：[003](../decisions/003-auto-pr-and-merge-policy.md)（PR は確認なし、マージは依頼されたときだけ）、[007](../decisions/007-no-auto-branch-protection.md)（ブランチ保護は作らず、知らせるだけ）、[011](../decisions/011-no-worktree.md)（worktree を使わない）、[012](../decisions/012-merge-gate-without-plan.md)（計画が無いときのゲート・ブランチを消さない）
+- コード：`agent/extensions/harness/lib/repos.ts`（対象リポジトリの決定 `chooseRepo` と、配下の探索 `findReposUnder`）
+- テスト：`tests/harness-pr.test.ts`（ゲート・本文・保護の判定。実際の git と bare の origin。偽の pi・ctx）、`tests/harness-repos.test.ts`（探索と決定）
+- 決定：[003](../decisions/003-auto-pr-and-merge-policy.md)（PR は確認なし、マージは依頼されたときだけ）、[007](../decisions/007-no-auto-branch-protection.md)（ブランチ保護は作らず、知らせるだけ）、[011](../decisions/011-no-worktree.md)（worktree を使わない）、[012](../decisions/012-merge-gate-without-plan.md)（計画が無いときのゲート・ブランチを消さない）、[016](../decisions/016-choose-target-repo.md)（対象リポジトリの決め方）
 - 計画：[plan/phase-5-pr-tools.md](../plan/phase-5-pr-tools.md)
 - 移植元：pi-coding-agent-settings の `flow/pr.ts`・`git-tools.ts`（`harness_worktree`・`harness_ensure_protection`・ルールセットの作成は持ち込まない）
 
 ## `harness_pr_create`
 
-今の作業ブランチを push し（`git push -u origin <ブランチ>`。force はしない）、PR を作る。open な PR が同じブランチにあれば更新する。確認は出さない。引数は `title`（必須）と `summary`（省略可。1〜3 文。省略するとコミットの件名から作る）。
+今の作業ブランチを push し（`git push -u origin <ブランチ>`。force はしない）、PR を作る。open な PR が同じブランチにあれば更新する。確認は出さない。引数は `title`（必須）と `summary`（省略可。1〜3 文。省略するとコミットの件名から作る）と `path`（省略可。対象のリポジトリ）。
+
+### 対象リポジトリの決め方
+
+`harness_pr_create` と `harness_pr_merge` は、まず対象のリポジトリのルートを決める（`lib/repos.ts` の `chooseRepo`）。決まらないときは、理由（候補があれば候補の一覧）を `isError` で返し、push も gh も呼ばない。
+
+1. `path` があれば、そのパス（`~` 展開・cwd 相対）のリポジトリ。リポジトリのルートか、その内側のディレクトリを指定する。指定したパスがリポジトリの中に無ければ止める
+2. `path` が無く、cwd がリポジトリの中なら、そのリポジトリ
+3. `path` が無く、cwd がリポジトリでなければ、cwd の配下（3 階層まで）のリポジトリを探す。`node_modules` と名前が `.` で始まるディレクトリは見ず、見つけたリポジトリの内側には降りない。1 つだけならそれを使い、0 件・2 件以上なら候補を並べて止める
+
+対象のリポジトリが cwd のリポジトリと違うときは、計画のゲート（検証・指紋・PR 本文の「確認方法」）を効かせない。検証と指紋は cwd を基準に取ったもので、別のリポジトリには当てはまらないため。マージは計画が無いときと同じく「注意」だけを出し、PR 本文の「確認方法」は「未検証」と書く。
 
 ### 拒否する条件
 
@@ -26,7 +37,9 @@ git と GitHub への書き込みを専用ツールにまとめた機能（フ�
 
 | 条件 | 返す案内 |
 | --- | --- |
-| git のリポジトリの外 | （リポジトリの中で使う） |
+| git のリポジトリの外（cwd も配下もリポジトリでない） | リポジトリのディレクトリで起動するか、`path` で対象のリポジトリを指定する |
+| `path` がリポジトリの中にない | `path` にリポジトリのルートか、その内側のディレクトリを指定する |
+| cwd の配下にリポジトリが複数ある | 候補を並べ、`path` で対象を指定する |
 | detached HEAD | 作業ブランチを作って切り替える（`git switch -c feat/…`） |
 | 既定ブランチ上（`config.defaultBranches` と `origin/HEAD` の指す先） | 作業ブランチを作って変更を移し、コミットしてからもう一度呼ぶ。コミットの分け方 |
 | 未コミットの変更がある（未追跡を含む） | 先にコミットする。コミットの分け方（1 コミット 1 つの目的・ファイルまで・土台から・履歴の文体・秘密ファイルは add しない）。変更の一覧を添える |
@@ -109,6 +122,7 @@ PR を merge commit でマージする。引数は `number`（省略すると今
 
 ## 既知の制約
 
+- cwd がリポジトリでないとき（親ディレクトリから配下のリポジトリを対象にするとき）は、検証（`harness_verify`）・計画の指紋・独立レビューは cwd を基準にしたままなので、計画のゲートは効かない。検証を通したリポジトリの PR でも、本文は「未検証」になる（計画の記録は cwd の計画に残る）
 - 実際の GitHub での動作（PR の作成・マージ・保護の確認）は、テストでは `gh` を差し替えて確かめている。実機での確認はユーザーが行う
 - `gh pr checks` の出力に頼る。チェックが登録される前の PR は、60 秒待って「CI なし」の注意になる。「チェックが無い」の判定は gh のメッセージ（`no checks reported`）と終了コード 1 に頼るので、gh がこの文言を変えると「取得できず」として止まる（安全側）
 - 通信の一時的な失敗でも、CI の状態を取得できなければ待ち直さずに止める。ユーザーがもう一度依頼する
