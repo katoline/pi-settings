@@ -87,7 +87,7 @@ const html = `<!doctype html>
   * { box-sizing: border-box; }
   body { margin: 0; background: var(--paper); color: var(--ink);
     font: 15px/1.75 "Hiragino Sans", "Noto Sans JP", system-ui, sans-serif; }
-  .wrap { max-width: 1240px; margin: 0 auto; padding: 40px 24px 80px; }
+  .wrap { max-width: 1680px; margin: 0 auto; padding: 40px 24px 80px; }
   header { margin-bottom: 32px; }
   .eyebrow { font: 600 12px/1 ui-monospace, monospace; letter-spacing: .12em; color: var(--mute); }
   h1 { font-size: 28px; line-height: 1.35; margin: 10px 0 12px; }
@@ -106,7 +106,10 @@ const html = `<!doctype html>
   section { background: var(--card); border: 1px solid var(--line); border-radius: 14px;
     padding: 28px; margin-top: 28px; scroll-margin-top: 16px; }
   .num { display: inline-block; font: 700 13px/1 ui-monospace, monospace; color: var(--accent); margin-right: 6px; }
-  .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; margin-top: 16px; align-items: start; }
+  /* 説明文の行と画像の行を左右で共有し（subgrid）、説明文の長さが違っても画像の上端をそろえる */
+  .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; margin-top: 16px; }
+  .pair figure { display: grid; grid-row: span 2; grid-template-rows: subgrid; row-gap: 0; align-content: start; }
+  .pair figcaption { align-self: start; }
   @media (max-width: 900px) { .pair { grid-template-columns: 1fr; } }
   figure { margin: 0; }
   figcaption { font-size: 13.5px; color: var(--ink-soft); margin-bottom: 8px; line-height: 1.6; }
@@ -116,7 +119,7 @@ const html = `<!doctype html>
   .tag { display: inline-block; font-size: 12px; font-weight: 700; border-radius: 999px; padding: 1px 10px; margin-right: 8px; }
   .tag-before { color: var(--before); background: var(--before-bg); }
   .tag-after { color: var(--after); background: var(--after-bg); }
-  .single { max-width: 620px; margin-top: 16px; }
+  .single { max-width: 800px; margin-top: 16px; }
   ul { margin: 6px 0 0; padding-left: 1.3em; color: var(--ink-soft); }
   li { margin: 2px 0; }
   code { font: 13px ui-monospace, monospace; background: var(--paper); border: 1px solid var(--line); border-radius: 4px; padding: 0 4px; }
