@@ -172,13 +172,17 @@ export async function scenarioIn(
     JSON.stringify({ selectModelOnStartup: false }),
   );
   // 役割の定義は、エージェントディレクトリの agents/ から読まれる（リポジトリの agent/agents/ をコピー）。
-  // 役割ごとの model（reviewer の Opus など）は、偽のモデルしか無いこの環境では使えないので外し、
-  // 子も偽のモデル（下の環境変数 PI_SUBAGENT_MODEL）で動かす
+  // 役割ごとの model（reviewer の Opus など）と backend・agy_model（Antigravity CLI の `agy`）は、
+  // 偽のモデルしか無い・`agy` も無いこの環境では使えないので外し、子も偽のモデル
+  // （下の環境変数 PI_SUBAGENT_MODEL）で動かす
   const agentsDir = path.join(agentDir, "agents");
   cpSync(path.join(root, "agent/agents"), agentsDir, { recursive: true });
   for (const f of readdirSync(agentsDir).filter((n) => n.endsWith(".md"))) {
     const file = path.join(agentsDir, f);
-    writeFileSync(file, readFileSync(file, "utf8").replace(/^model:.*\n/m, ""));
+    writeFileSync(
+      file,
+      readFileSync(file, "utf8").replace(/^(model|backend|agy_model):.*\n/gm, ""),
+    );
   }
   options.prepare?.({ cwd, agentDir });
 
