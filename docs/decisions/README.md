@@ -25,6 +25,7 @@
 | [015](015-mac-and-linux.md) | macOS と Linux（Ubuntu）の両方で使えるようにする（OS の差は存在するパスの確認で吸収する） | 有効 | 2026-11-29 |
 | [016](016-choose-target-repo.md) | PR・マージの対象リポジトリは、cwd がリポジトリでなければ配下から決め、`path` でも指定できる | 有効 | 2026-12-07 |
 | [017](017-agy-review-and-plan.md) | 設計・計画とレビューは、Antigravity CLI（`agy`）の Gemini 4 Neon で動かす | 有効 | 2026-12-07 |
+| [018](018-ask-user-free-input.md) | `ask_user` の選択肢には、常に「その他（自由入力）」を足す | 有効 | 2026-12-07 |
 
 ## 書式
 

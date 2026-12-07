@@ -6,7 +6,7 @@
 
 ## 関連
 
-- コード：`agent/extensions/harness/flow/`（`plan.ts`・`loop.ts`・`verify.ts`・`review.ts`・`report.ts`・`fingerprint.ts`・`register.ts`）、`subagent/run.ts`（`harness_review` と `subagent` が共有する子の起動）、`output/register.ts`（完了の合図の条件）、`lib/config.ts`（`flow` の上限）
+- コード：`agent/extensions/harness/flow/`（`plan.ts`・`loop.ts`・`verify.ts`・`review.ts`・`report.ts`・`fingerprint.ts`・`ask-user.ts`・`register.ts`）、`subagent/run.ts`（`harness_review` と `subagent` が共有する子の起動）、`output/register.ts`（完了の合図の条件）、`lib/config.ts`（`flow` の上限）
 - テスト：`tests/harness-plan.test.ts`・`tests/harness-flow.test.ts`（`registerFlow` のハンドラ・ツール・`/plan` を偽の `pi`・`ctx` で呼ぶ。完了報告の出し直し・差し戻しの数え方・一時停止・エラーでの終了・完了の合図とのつながり）・`tests/harness-verify.test.ts`・`tests/harness-config.test.ts`・`tests/harness-output.test.ts`・`tests/harness-subagent.test.ts`（件数・費用の数え直し）、`tests/harness-e2e-flow.test.ts`（偽のモデルで実際の pi を起動する。仕組みは `tests/harness-e2e-helpers.ts`）
 - 決定：[006](../decisions/006-plan-confirm-dialog.md)（確定ダイアログは残す）、[003](../decisions/003-auto-pr-and-merge-policy.md)（PR とマージ）、[011](../decisions/011-no-worktree.md)（worktree を使わない）
 - 計画：[plan/phase-4-plan-loop-verify-review.md](../plan/phase-4-plan-loop-verify-review.md)（完了）、[plan/phase-5-pr-tools.md](../plan/phase-5-pr-tools.md)（完了。PR の記録を足した）、[harness-pr.md](harness-pr.md)（PR のツール）
@@ -17,7 +17,7 @@
 
 | 名前 | 内容 |
 | --- | --- |
-| `ask_user` | 計画の段階で、要件・完了条件・判断の基準・仕様の選択をユーザーに質問する（選択肢つきは `select`、なければ `input`）。UI が無ければ断り、妥当な既定で進めて `plan_note` に記録するよう返す。**計画が確定したら `setActiveTools` でツール一覧から外し**（ツール一覧の出し入れは `flow/tools.ts` の `syncActiveTools` 1 か所で組み立て、`harness_pr_merge` の出し入れと消し合わない）、計画が完了したとき・一時停止したとき・計画が無いとき（`/plan clear` を含む）に戻す（`session_start`・`session_tree` で状態から決め直す）。一時停止中は自律で進めていないとみなす |
+| `ask_user` | 計画の段階で、要件・完了条件・判断の基準・仕様の選択をユーザーに質問する（選択肢つきは `select`、なければ `input`）。選択肢の末尾には必ず「その他（自由入力）」を足し（`flow/ask-user.ts` の `askUserOptions`。同じ文言の選択肢が既にあれば重複させない）、選ぶと `input` で文章を聞いて、その文章を回答にする。UI が無ければ断り、妥当な既定で進めて `plan_note` に記録するよう返す。**計画が確定したら `setActiveTools` でツール一覧から外し**（ツール一覧の出し入れは `flow/tools.ts` の `syncActiveTools` 1 か所で組み立て、`harness_pr_merge` の出し入れと消し合わない）、計画が完了したとき・一時停止したとき・計画が無いとき（`/plan clear` を含む）に戻す（`session_start`・`session_tree` で状態から決め直す）。一時停止中は自律で進めていないとみなす |
 | `plan_propose` | 目的と、完了条件つきの項目（`id`・`title`・`acceptance`・`kind`（`change` / `task`。既定 `change`）・`review`）を提出する。空の目的・項目・重複 `id`・完了条件なしは受け付けない。ダイアログ（`ctx.ui.select`）で「確定する / 修正を依頼する / 中止する」を選ばせる（決定 006）。確定すると状態を保存する。確定済みで未完了の計画（一時停止中を含む）があるときは、確認の本文に「確定すると、未完了の計画「目的」（未着手・進行中 N 件）を置き換えます」と書く。UI が無いときは確認できず、確定しない |
 | `plan_update` | 項目を `in_progress`（着手時に付ける。差し戻しは進行中の項目に数える）・`done`（`evidence` 必須）・`deferred`（`reason` 必須。ユーザーにしかできないことと、自分の変更と関係ない既存の失敗で検証が通らない項目）にする。保留の項目を `in_progress` に戻すと、報告済みの印（`reported`）を戻す。`done` は「完了のゲート」を満たすときだけ通る。完了・未完了として確定した項目は変えられない |
 | `plan_note` | 計画で決めていない判断を、妥当な既定で進めたときに記録する（完了報告の「自分で判断したこと」） |

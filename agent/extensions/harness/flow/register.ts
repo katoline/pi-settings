@@ -12,6 +12,7 @@ import type { Runtime } from "../lib/runtime.ts";
 import { latestCustomEntry } from "../lib/state.ts";
 import { isFailed } from "../subagent/child.ts";
 import { runSubagentTasks } from "../subagent/run.ts";
+import { askUserAnswer, askUserOptions, OTHER_OPTION } from "./ask-user.ts";
 import { fsReader, parseNul, workingTreeFingerprint } from "./fingerprint.ts";
 import { completionMessage, continuationMessage, decideContinuation } from "./loop.ts";
 import {
@@ -144,11 +145,13 @@ export function registerFlow(pi: ExtensionAPI, rt: Runtime, deps: FlowDeps = {})
     name: ASK_USER,
     label: "ユーザーに質問",
     description:
-      "Plan の段階で、要件・完了条件・判断の基準・迷ったときの扱い・細かい仕様の選択を、ユーザーと確認する。計画が確定したあとは、このツールは使えない(質問せずに進める)。",
+      "Plan の段階で、要件・完了条件・判断の基準・迷ったときの扱い・細かい仕様の選択を、ユーザーと確認する。選択肢のどれでもない場合は「その他（自由入力）」で文章を入力できる。計画が確定したあとは、このツールは使えない(質問せずに進める)。",
     parameters: Type.Object({
       question: Type.String({ description: "質問(1 つの論点に絞る)" }),
       options: Type.Optional(
-        Type.Array(Type.String(), { description: "選択肢。なければ、自由な入力" }),
+        Type.Array(Type.String(), {
+          description: "選択肢。末尾に「その他（自由入力）」を足す。なければ、自由な入力",
+        }),
       ),
     }),
     async execute(_id, params, _signal, _onUpdate, ctx) {
@@ -156,12 +159,18 @@ export function registerFlow(pi: ExtensionAPI, rt: Runtime, deps: FlowDeps = {})
         return text(
           "対話の画面がないため、ユーザーに質問できません。妥当な既定で進め、plan_note で記録してください。",
         );
-      const answer = params.options?.length
-        ? await ctx.ui.select(params.question, params.options)
-        : await ctx.ui.input(params.question);
-      return text(
-        answer ? `ユーザーの回答: ${answer}` : "ユーザーは回答しませんでした(キャンセル)。",
-      );
+      const options = askUserOptions(params.options);
+      let answer: string | undefined;
+      if (options) {
+        const choice = await ctx.ui.select(params.question, options);
+        answer =
+          choice === OTHER_OPTION
+            ? await ctx.ui.input(`${params.question}（選択肢にない回答を入力してください）`)
+            : choice;
+      } else {
+        answer = await ctx.ui.input(params.question);
+      }
+      return text(askUserAnswer(answer));
     },
   });
 
