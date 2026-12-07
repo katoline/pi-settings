@@ -2,9 +2,6 @@
 name: reviewer
 description: 独立レビュー担当。差分と要件だけを根拠に、正しさと漏れを確認する(読み取り専用)。末尾のマーカーで承認・却下を返す
 tools: read, grep, find, ls
-# agy（Antigravity CLI）の Gemini 4 Neon で動かす。`model` は agy を使わない環境（backend を外したとき）の pi のモデル
-backend: agy
-agy_model: gemini-4-neon-high
 model: anthropic/claude-opus-5-5
 ---
 

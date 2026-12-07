@@ -80,11 +80,11 @@ devShell：`.harness/verify.json` が無く、ルートに `flake.nix` があり
 
 `harness_review` は、`origin/HEAD` の指す先（無ければ `origin/main`）との merge-base（無ければ `HEAD`）に対する `git diff` と、未追跡ファイル（先頭 50 件・各 20KB まで）を差分にして、**差分と要件だけ**（計画の完了条件。`requirements` で上書きできる）を reviewer に渡す。差分は 200KB で切る。前回が却下なら、前回の指摘を渡し、直した差分だけを対象にさせる。「前回」は、判定なし（`undetermined`）を飛ばした直近の「判定あり」のレビュー（却下のあとに判定なしが挟まっても、指摘を渡す。承認のあとは渡さない）。
 
-reviewer は、`subagent` ツールと同じ仕組み（`subagent/run.ts` の `runSubagentTasks`）で起動する。読み取り専用で、`agent/agents/reviewer.md` が役割の指示。reviewer は `backend: agy` なので、pi の子ではなく Antigravity CLI（`agy`）の Gemini 4 Neon がヘッドレスで動く（[決定 017](../decisions/017-agy-review-and-plan.md)）。**レビュー結果の最終行**に `<approved/>` があれば承認、`<disapproved/>` があれば却下（両方あれば却下）。最終行にマーカーが無い・子がエラー・中断・時間切れ・呼び出しの中断（`signal.aborted`）のときは、判定なし（`none`）として承認としない（fail-closed）。判定なしは記録（完了報告に「判定なし」）するが、差し戻しには数えず、それ自体を「前回の指摘」として渡さない。起動を断られた（上限超過など）ときは記録しない。本文の途中のマーカーは見ない。却下（`<disapproved/>`）だけを差し戻しに数える。採否はメインが判断し、直さない指摘は理由を添えて対象外として報告する（`main.md`）。
+reviewer は、`subagent` ツールと同じ仕組み（`subagent/run.ts` の `runSubagentTasks`）で起動する。読み取り専用で、`agent/agents/reviewer.md` が役割の指示。**子の出力の最終行**に `<approved/>` があれば承認、`<disapproved/>` があれば却下（両方あれば却下）。最終行にマーカーが無い・子がエラー・中断・時間切れ・呼び出しの中断（`signal.aborted`）のときは、判定なし（`none`）として承認としない（fail-closed）。判定なしは記録（完了報告に「判定なし」）するが、差し戻しには数えず、それ自体を「前回の指摘」として渡さない。起動を断られた（上限超過など）ときは記録しない。本文の途中のマーカーは見ない。却下（`<disapproved/>`）だけを差し戻しに数える。採否はメインが判断し、直さない指摘は理由を添えて対象外として報告する（`main.md`）。
 
 ### 件数・費用の数え直し
 
-`harness_review` が起動した子は、`subagent` と同じく `Runtime.subagentSpawns`・`childCost` に積み、`maxTotal` の上限にも数える（`agy` の子は使用量を返さないので費用は 0）。結果の `details` に `{ verdict, children: ChildResult[] }` を残し、`session_start`・`session_tree` の数え直し（`subagentTotals`）は、`subagent` の結果に加えて `harness_review` の `details.children` も足す。このため、再開・`/reload`・フォーク・ツリーの移動のあとも、レビューの分が 0 に戻らない。断られた呼び出し・差分なし・git の外で子を起動しなかったときは `details` が無く、数えない。
+`harness_review` が起動した子は、`subagent` と同じく `Runtime.subagentSpawns`・`childCost` に積み、`maxTotal` の上限にも数える。結果の `details` に `{ verdict, children: ChildResult[] }` を残し、`session_start`・`session_tree` の数え直し（`subagentTotals`）は、`subagent` の結果に加えて `harness_review` の `details.children` も足す。このため、再開・`/reload`・フォーク・ツリーの移動のあとも、レビューの分が 0 に戻らない。断られた呼び出し・差分なし・git の外で子を起動しなかったときは `details` が無く、数えない。
 
 ## 完了報告
 
