@@ -270,6 +270,7 @@ export function registerUsage(
 
   // このセッションで Anthropic に使った額（USD）。取得できなければ 0。親のメッセージに、プロバイダーが anthropic の子の費用を足す。
   // /tree で戻っても捨てた分岐の分は課金済みなので、今の分岐（getBranch）ではなく全エントリを合計する（pi 本体のフッターと同じ）
+  // メインのモデルが Anthropic でないセッション（例：Anthropic の子だけを使った）でも額が出るよう、今のモデルでは判定しない
   const anthropicCost = (ctx: ExtensionContext, children: SubagentCosts): number => {
     let own = 0;
     try {
@@ -282,9 +283,9 @@ export function registerUsage(
 
   const render = (ctx: ExtensionContext): void => {
     if (!alive || ctx.hasUI === false) return;
-    const cost =
-      ctx.model?.provider === "anthropic" ? anthropicCost(ctx, childCosts(ctx)) : undefined;
-    ctx.ui.setStatus(STATUS_KEY, formatStatus(state, cost));
+    const cost = anthropicCost(ctx, childCosts(ctx));
+    // このセッションで Anthropic の使用が無いときは、$0.00 の行を出さない
+    ctx.ui.setStatus(STATUS_KEY, formatStatus(state, cost > 0 ? cost : undefined));
   };
 
   const refresh = async (ctx: ExtensionContext, force: boolean): Promise<void> => {
