@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import type { AgentToolUpdateCallback, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { Runtime } from "../lib/runtime.ts";
 import { type AgentDef, isReadOnlyAgent, loadAgents } from "./agents.ts";
+import { AGY_COMMAND, agyLabel, agyModelId, runAgyChild } from "./agy.ts";
 import {
   abortedResult,
   type ChildResult,
@@ -73,12 +74,20 @@ export async function runSubagentTasks(
       (t) => isReadOnlyAgent(agentOf(t.agent)),
       async (t, i) => {
         const agent = agentOf(t.agent);
+        const agy = agent.backend === "agy";
+        // 中断結果と表示のモデルは、`agy` の役割なら `agy/<id>` にする
+        const model = agy
+          ? agyLabel(agyModelId({ agent, model: rt.subagentModel }))
+          : (agent.model ?? rt.subagentModel);
         // 待っている間に中断されたら、子を起動せず、通知もせずに、中断の結果を返す
         if (signal?.aborted)
-          return abortedResult({ agent, title: t.title, model: rt.subagentModel });
+          return abortedResult({
+            agent: agy ? { ...agent, model } : agent,
+            title: t.title,
+            model: rt.subagentModel,
+          });
         const roleFile = path.join(tmp, `${i}-${agent.name}.md`);
         writeFileSync(roleFile, agent.instructions, { mode: 0o600 });
-        const model = agent.model ?? rt.subagentModel;
         const start = startLine(model, t.title);
         running.set(i, start);
         showWidget();
@@ -87,7 +96,7 @@ export async function runSubagentTasks(
           content: [{ type: "text", text: [...running.values()].join("\n") }],
           details: undefined,
         });
-        const result = await runChild(
+        const result = await (agy ? runAgyChild : runChild)(
           {
             agent,
             task: t.task,
@@ -99,7 +108,7 @@ export async function runSubagentTasks(
             parentSessionId: ctx.sessionManager.getSessionId(),
           },
           {
-            invocation,
+            invocation: agy ? { command: AGY_COMMAND, prefix: [] } : invocation,
             ...(signal ? { signal } : {}),
             timeoutMs: limits.timeoutSeconds * 1000,
           },

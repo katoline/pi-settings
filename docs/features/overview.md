@@ -91,7 +91,7 @@ flowchart TD
   C1 -- 失敗 --> ACT["Act: 直す（差し戻しに数える）"]
   ACT --> D
   C1 -- 成功 --> C2{"挙動に関わる変更?"}
-  C2 -- はい --> R["harness_review<br/>reviewer（Opus）が差分と要件だけを見る"]
+  C2 -- はい --> R["harness_review<br/>reviewer（agy の Gemini 4 Neon）が差分と要件だけを見る"]
   R -- 却下 --> ACT
   R -- 承認 --> DONE["plan_update で done（根拠つき）"]
   C2 -- いいえ --> DONE
