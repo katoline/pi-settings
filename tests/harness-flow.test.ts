@@ -5,6 +5,11 @@ import path from "node:path";
 import { test } from "node:test";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import {
+  askUserAnswer,
+  askUserOptions,
+  OTHER_OPTION,
+} from "../agent/extensions/harness/flow/ask-user.ts";
+import {
   type ItemInput,
   type Plan,
   pausePlan,
@@ -80,6 +85,10 @@ interface SetupOptions {
   rt?: Partial<Runtime>;
   /** select の答え（plan_propose の確認） */
   answer?: string;
+  /** ask_user の select の答え（あれば answer より優先する） */
+  selectAnswer?: (title: string, options: string[]) => string | undefined;
+  /** ask_user の input の答え（未指定ならキャンセル） */
+  inputAnswer?: string;
   /** 検証のコマンドの結果（コマンドごと） */
   bash?: (command: string, signal?: AbortSignal) => { isError: boolean; text: string };
   /** 作業ディレクトリに置くファイル */
@@ -141,6 +150,10 @@ function setup(o: SetupOptions = {}) {
 
   const notes: { text: string; level: string }[] = [];
   const selects: string[] = [];
+  /** select に渡された選択肢（呼び出しごと） */
+  const selectOptions: string[][] = [];
+  /** input に渡されたタイトル（呼び出しごと） */
+  const inputs: string[] = [];
   const executed: string[] = [];
   /** セッションの枝: 保存したエントリ（appendEntry）を、そのまま並べる */
   const branch = () => appended.map((e) => ({ type: "custom", customType: e.type, data: e.data }));
@@ -148,11 +161,17 @@ function setup(o: SetupOptions = {}) {
     hasUI: true,
     cwd,
     ui: {
-      select: async (title: string) => {
+      select: async (title: string, options: string[]) => {
         selects.push(title);
+        selectOptions.push(options);
+        // selectAnswer を渡したときは、その戻り値（キャンセルの undefined を含む）をそのまま使う
+        if (o.selectAnswer) return o.selectAnswer(title, options);
         return o.answer ?? "確定する";
       },
-      input: async () => undefined,
+      input: async (title: string) => {
+        inputs.push(title);
+        return o.inputAnswer;
+      },
       notify: (text: string, level: string) => notes.push({ text, level }),
       setStatus: () => {},
       setWidget: () => {},
@@ -222,6 +241,8 @@ function setup(o: SetupOptions = {}) {
     sent,
     notes,
     selects,
+    selectOptions,
+    inputs,
     executed,
     agentDir,
     reviewTasks,
@@ -659,4 +680,63 @@ test("harness_review: 前回の指摘は、判定なしを飛ばした直近の�
   assert.match(tasks[2] ?? "", /## 前回の指摘\n指摘 X/);
   assert.doesNotMatch(tasks[3] ?? "", /## 前回の指摘/);
   assert.doesNotMatch(tasks[4] ?? "", /## 前回の指摘/);
+});
+
+// ---- 8. ask_user: 選択肢の末尾の「その他（自由入力）」----
+
+test("askUserOptions: 選択肢が無ければ自由入力だけ、あれば「その他（自由入力）」を末尾に足す", () => {
+  assert.equal(askUserOptions(undefined), undefined);
+  assert.equal(askUserOptions([]), undefined);
+  const original = ["A", "B"];
+  assert.deepEqual(askUserOptions(original), ["A", "B", OTHER_OPTION]);
+  assert.deepEqual(original, ["A", "B"]); // 元の配列は変えない
+  assert.deepEqual(askUserOptions(["A", OTHER_OPTION]), ["A", OTHER_OPTION]); // 重複しない
+});
+
+test("askUserAnswer: 回答があれば「ユーザーの回答:」を付け、無ければキャンセルの文言", () => {
+  assert.equal(askUserAnswer("X"), "ユーザーの回答: X");
+  assert.equal(askUserAnswer(undefined), "ユーザーは回答しませんでした(キャンセル)。");
+});
+
+test("ask_user: 選択肢の末尾に「その他（自由入力）」を足し、選んだ選択肢を回答にする", async () => {
+  const h = setup({ selectAnswer: (_title, options) => options[0] });
+  assert.equal(
+    await h.toolText("ask_user", { question: "どれ?", options: ["A", "B"] }),
+    "ユーザーの回答: A",
+  );
+  assert.deepEqual(h.selectOptions[0], ["A", "B", OTHER_OPTION]);
+});
+
+test("ask_user: 「その他（自由入力）」を選ぶと、入力した文章を回答にする", async () => {
+  const h = setup({ selectAnswer: () => OTHER_OPTION, inputAnswer: "C で" });
+  assert.equal(
+    await h.toolText("ask_user", { question: "どれ?", options: ["A", "B"] }),
+    "ユーザーの回答: C で",
+  );
+  assert.match(h.inputs[0] ?? "", /どれ\?/); // 元の質問を、入力のタイトルに含める
+});
+
+test("ask_user: 「その他（自由入力）」で入力をキャンセルしたら、キャンセルの文言を返す", async () => {
+  const h = setup({ selectAnswer: () => OTHER_OPTION });
+  assert.equal(
+    await h.toolText("ask_user", { question: "どれ?", options: ["A"] }),
+    "ユーザーは回答しませんでした(キャンセル)。",
+  );
+  assert.equal(h.inputs.length, 1);
+});
+
+test("ask_user: 選択をキャンセルしたら、入力を呼ばずにキャンセルの文言を返す", async () => {
+  const h = setup({ selectAnswer: () => undefined, inputAnswer: "使わない" });
+  assert.equal(
+    await h.toolText("ask_user", { question: "どれ?", options: ["A"] }),
+    "ユーザーは回答しませんでした(キャンセル)。",
+  );
+  assert.equal(h.inputs.length, 0);
+});
+
+test("ask_user: 選択肢が無ければ input だけを使い、select は呼ばない", async () => {
+  const h = setup({ inputAnswer: "自由回答" });
+  assert.equal(await h.toolText("ask_user", { question: "どうする?" }), "ユーザーの回答: 自由回答");
+  assert.equal(h.selects.length, 0);
+  assert.equal(h.inputs[0], "どうする?");
 });
