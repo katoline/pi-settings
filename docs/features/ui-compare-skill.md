@@ -7,7 +7,7 @@
 ## 関連
 
 - コード：`agent/skills/ui-compare/`（`SKILL.md`・`prepare-before.sh`・`shoot.mjs`・`build-report.mjs`・`verify-report.mjs`・`lib.mjs`）
-- 移植元：Claude Code 用の `seino914/dotfiles` の `.claude/skills/ui-compare`（2026-11-22 に旧方式を移植。2026-11-28 に移植元のコミット `22e4771`「ui-compare に --pr を足し、PR の基点と最新コミットを比べられるようにする」の時点へ合わせた）
+- 移植元：Claude Code 用の `seino914/dotfiles` の `.claude/skills/ui-compare`（2026-11-22 に旧方式を移植。2026-11-28 に移植元のコミット `22e4771`「ui-compare に --pr を足し、PR の基点と最新コミットを比べられるようにする」の時点へ合わせた。2026-12-07 に PR #40 のコミット `0f4dcb6`「/ui-compare のレポートで説明文の長さによらず左右の画像の上端をそろえ、全体の幅を広げて画像を大きくする」の時点へ合わせた）
 
 ## 処理
 
@@ -17,7 +17,7 @@
 4. 開発サーバーを `nohup … &` でバックグラウンドに起動し、ログを作業ディレクトリへ書く。修正後側が作業ツリーで、既に開発サーバーが動いていればそれを使う
 5. `shoot.mjs`：`shots.json` の仕様（ログイン・操作の手順・待ち・切り出し）に沿って、両側を撮る。Playwright は対象リポジトリの `node_modules` から読み、無ければ `nix build nixpkgs#playwright-driver` で取る（`lib.mjs`）
    - 使う Chrome は `UI_COMPARE_CHROME` → Playwright のキャッシュ → システムの Chrome の順に探す（`lib.mjs` の `chromePath`）。キャッシュは macOS が `~/Library/Caches/ms-playwright`、Linux が `$XDG_CACHE_HOME`（既定 `~/.cache`）の `ms-playwright`。システムの Chrome は macOS が `/Applications/Google Chrome.app`、Linux が `/usr/bin/google-chrome`・`google-chrome-stable`・`chromium`・`chromium-browser`・`/snap/bin/chromium`
-6. `build-report.mjs`：`report.json` の仕様から、画像を埋め込んだ HTML を作る。`verify-report.mjs`：HTML を開いて撮り、壊れた・欠けた画像が無いか確かめる
+6. `build-report.mjs`：`report.json` の仕様から、画像を埋め込んだ HTML を作る。左右の「説明文の行」と「画像の行」は subgrid で共有し、説明文の長さが違っても画像の上端をそろえる。全体の最大幅は 1680px、1 枚だけ載せる欄は 800px。`verify-report.mjs`：HTML を 1728×1000 で開いて撮り、壊れた・欠けた画像が無いか確かめる
 7. 自分で起動したサーバーだけを、`lsof -ti tcp:<port> -sTCP:LISTEN` で確かめた PID への `kill <PID>` で止め、展開したソースを消す。HTML・画像・仕様・ログは残す
 
 依存は bash・git・curl・lsof・Node・Playwright（対象リポジトリ、無ければ Nix）。`--pr` では `gh` も使う。

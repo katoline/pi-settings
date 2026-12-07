@@ -15,7 +15,7 @@ mkdirSync(outDir, { recursive: true });
 const chromium = loadChromium(resolve(repoArg ?? process.cwd()));
 const browser = await chromium.launch({ executablePath: chromePath() });
 try {
-  const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+  const page = await browser.newPage({ viewport: { width: 1728, height: 1000 } });
   await page.goto(pathToFileURL(resolve(htmlPath)).toString());
   await page.screenshot({ path: join(outDir, "report-top.png") });
   const sections = await page.locator("section").count();
