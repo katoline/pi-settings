@@ -244,13 +244,13 @@ const usageEntries = [
   toolResult("subagent", [child("anthropic/haiku", 0.25), child("opencode-go/flash", 0.5)]),
 ];
 
-function usageCtx(provider: string | undefined) {
+function usageCtx(provider: string | undefined, entries: unknown[] = usageEntries) {
   const statuses: Array<string | undefined> = [];
   const notices: string[] = [];
   const ctx = {
     hasUI: true,
     model: provider ? { provider, id: "m" } : undefined,
-    sessionManager: { getEntries: () => usageEntries },
+    sessionManager: { getEntries: () => entries },
     ui: {
       setStatus: (_key: string, text: string | undefined) => statuses.push(text),
       notify: (m: string) => notices.push(m),
@@ -261,7 +261,7 @@ function usageCtx(provider: string | undefined) {
 
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 
-test("registerUsage: フッターの Anthropic の額に、プロバイダーが anthropic の子の費用を足す。今のモデルで出し分ける", async () => {
+test("registerUsage: フッターの Anthropic の額に、プロバイダーが anthropic の子の費用を足し、今のモデルに関係なく出す", async () => {
   const { handlers, fetched } = setupUsage();
   const anthropic = usageCtx("anthropic");
   try {
@@ -271,16 +271,33 @@ test("registerUsage: フッターの Anthropic の額に、プロバイダーが
     assert.deepEqual(fetched.sort(), ["codex", "go"]);
     assert.equal(anthropic.statuses.at(-1), "Codex ! │ OpenCode ! │ Anthropic $0.35");
 
+    // メインが Anthropic でなくても、Anthropic の子を使っていれば額を出す
     const codex = usageCtx("openai-codex");
     handlers.get("model_select")?.({}, codex.ctx);
-    assert.equal(codex.statuses.at(-1), "Codex ! │ OpenCode !");
+    assert.equal(codex.statuses.at(-1), "Codex ! │ OpenCode ! │ Anthropic $0.35");
 
     const none = usageCtx(undefined);
     handlers.get("turn_end")?.({}, none.ctx);
-    assert.equal(none.statuses.at(-1), "Codex ! │ OpenCode !");
+    assert.equal(none.statuses.at(-1), "Codex ! │ OpenCode ! │ Anthropic $0.35");
   } finally {
     // setInterval を止める
     handlers.get("session_shutdown")?.({}, anthropic.ctx);
+  }
+});
+
+test("registerUsage: セッションに Anthropic の使用が無ければ、フッターに Anthropic の行を出さない", async () => {
+  const { handlers } = setupUsage();
+  const go = usageCtx("opencode-go", [
+    msg("opencode-go", 3),
+    toolResult("subagent", [child("opencode-go/flash", 0.5)]),
+  ]);
+  try {
+    handlers.get("session_start")?.({ reason: "startup" }, go.ctx);
+    await tick();
+    handlers.get("turn_end")?.({}, go.ctx);
+    assert.equal(go.statuses.at(-1), "Codex ! │ OpenCode !");
+  } finally {
+    handlers.get("session_shutdown")?.({}, go.ctx);
   }
 });
 
