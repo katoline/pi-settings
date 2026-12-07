@@ -2,9 +2,6 @@
 name: planner
 description: 設計・計画担当。要件を、独立にテストできる単位に分け、完了条件と検証方法を提案する(読み取り専用)
 tools: read, grep, find, ls
-# agy（Antigravity CLI）の Gemini 4 Neon で動かす。`model` は agy を使わない環境（backend を外したとき）の pi のモデル
-backend: agy
-agy_model: gemini-4-neon-high
 model: anthropic/claude-opus-5-5
 ---
 

@@ -35,18 +35,6 @@
 pi --mode json -p --no-session --no-extensions -e <harness の index.ts> --no-mcp --no-skills --no-prompt-templates --model <モデル> [--tools <役割の tools>] [--append-system-prompt <役割の指示の一時ファイル>] "Task: <依頼>"
 ```
 
-役割の先頭部に `backend: agy` があるときは、pi ではなく Antigravity CLI を起動する（[決定 017](../decisions/017-agy-review-and-plan.md)）：
-
-```
-agy -p "<役割の指示>\n\n## 依頼\n<依頼>" --model <agy_model> --output-format text
-```
-
-- `agy` はヘッドレス（`-p`）なので、ツールの権限を確認できず、書き込み系のツールは自動で断られる（ファイルは変わらない）。読み取り専用のレビュー・計画向け
-- 標準出力の全体が子の報告になる（行ごとの JSON ではない）。判定に使うマーカーは、今までどおり最終行を見る
-- モデルは役割の `agy_model` → `model` → `/subagent-model` の順。表示は `agy/<id>`
-- `agy` は使用量を返さないので、トークンと費用は 0 として扱う（利用枠は `agy usage` で見る）
-- `agy` が無い・サインインしていないと起動が失敗し、レビューは「判定なし」（承認にしない）になる
-
 - 環境変数：`PI_SUBAGENT=1`（ガードが「サブエージェントである」と知る）、`PI_SUBAGENT_ROLE`、`PI_SUBAGENT_MODEL`、`PI_HARNESS_PARENT_SESSION`
 - 標準入力は閉じるので、子はユーザーに質問できない。子はハーネスの拡張だけを読み込み、ガード（commit・push・PR・マージの拒否など）と `subagent.md` の指示が効く
 - 役割の指示は一時ファイルに書いて `--append-system-prompt` に渡す（pi はこの引数にファイルのパスを受ける）
@@ -69,13 +57,13 @@ agy -p "<役割の指示>\n\n## 依頼\n<依頼>" --model <agy_model> --output-f
 
 ## 役割
 
-役割の定義は `<エージェントディレクトリ>/agents/*.md`（`PI_CODING_AGENT_DIR`、既定 `~/.pi/agent`。リポジトリの `agent/agents/` からリンクする）。先頭の `---` で囲んだ `name`・`description`・`tools`（カンマ区切り、任意）・`model`（任意。pi で動かすときのモデル）・`backend`（任意。`agy` のときだけ Antigravity CLI）・`agy_model`（任意。`agy` に渡すモデル）と、本文（役割の指示）。
+役割の定義は `<エージェントディレクトリ>/agents/*.md`（`PI_CODING_AGENT_DIR`、既定 `~/.pi/agent`。リポジトリの `agent/agents/` からリンクする）。先頭の `---` で囲んだ `name`・`description`・`tools`（カンマ区切り、任意）・`model`（任意）と、本文（役割の指示）。
 
 | 役割 | 内容 | `tools` |
 | --- | --- | --- |
 | `scout` | 調査。関係するパス・依存・慣習・リスクを返す | `read, grep, find, ls`（読み取り専用） |
-| `planner` | 計画。独立にテストできる単位への分割と完了条件を提案する。`agy` の Gemini 4 Neon（`backend: agy`・`agy_model: gemini-4-neon-high`。[決定 017](../decisions/017-agy-review-and-plan.md)） | 同上 |
-| `reviewer` | 独立レビュー。最終行に `<approved/>` か `<disapproved/>` を返す。メインが `harness_review` で、差分と要件だけを渡して呼ぶ（[harness-flow.md](harness-flow.md)）。`agy` の Gemini 4 Neon（planner と同じ。[決定 017](../decisions/017-agy-review-and-plan.md)） | 同上 |
+| `planner` | 計画。独立にテストできる単位への分割と完了条件を提案する。モデルは `/subagent-model` によらず Claude Opus 5.5（[決定 013](../decisions/013-plan-and-review-opus.md)） | 同上 |
+| `reviewer` | 独立レビュー。最終行に `<approved/>` か `<disapproved/>` を返す。メインが `harness_review` で、差分と要件だけを渡して呼ぶ（[harness-flow.md](harness-flow.md)）。モデルは `/subagent-model` によらず Claude Opus 5.5（`model: anthropic/claude-opus-5-5`。[決定 013](../decisions/013-plan-and-review-opus.md)） | 同上 |
 | `worker` | 実装・検証 | 未指定（既定のツール。書き込み可） |
 
 ## 書き込み可の役割の直列化
@@ -89,7 +77,7 @@ worktree で隔離しないため、同じ作業ツリーに複数の子が同�
 
 ## 費用の集計
 
-子の `message_end` の `usage.cost` を `ChildResult.usage` に集め、終了ごとに `Runtime.childCost`（サブエージェントの費用の合計）に足す。`agy` の子は使用量を返さないので、0 として扱う（[決定 017](../decisions/017-agy-review-and-plan.md)）。件数と同じく、`session_start`・`session_tree` でセッションの枝の `subagent` の結果（各要素の `usage.cost` の合計）から数え直す。`Runtime.childCost` は、要約（compaction）のハーネスの記録に使う（[harness-compaction.md](harness-compaction.md)）。フッターと `/usage` の表示は `Runtime.childCost` を使わず、`usage/children.ts` でセッションの全エントリ（捨てた分岐も含む）から、プロバイダーごとに数える（[usage.md](usage.md)）。
+子の `message_end` の `usage.cost` を `ChildResult.usage` に集め、終了ごとに `Runtime.childCost`（サブエージェントの費用の合計）に足す。件数と同じく、`session_start`・`session_tree` でセッションの枝の `subagent` の結果（各要素の `usage.cost` の合計）から数え直す。`Runtime.childCost` は、要約（compaction）のハーネスの記録に使う（[harness-compaction.md](harness-compaction.md)）。フッターと `/usage` の表示は `Runtime.childCost` を使わず、`usage/children.ts` でセッションの全エントリ（捨てた分岐も含む）から、プロバイダーごとに数える（[usage.md](usage.md)）。
 
 ## 完了の合図との関係
 
@@ -100,8 +88,6 @@ worktree で隔離しないため、同じ作業ツリーに複数の子が同�
 - 別プロセス方式は、pi に同梱の公式の例（`examples/extensions/subagent`）と同じ作り。pi 本体は、方針としてサブエージェントを持たない（README に「sub-agents や plan mode は入れない。拡張やパッケージで作る」とある。1.5.2・1.6.0 で確認、2026-11-23）。本体に入ったら乗り換えを検討する
 - 書き込み可の直列化は 1 回の呼び出しの中だけ。`subagent` ツールの呼び出し自体は順番に実行される（`executionMode: "sequential"`）ので、呼び出しをまたいで書き込み可が重なることはない。メインが同時に `edit` などで同じファイルを編集することは防がない（指示で、同じファイルを任せない分け方にする）
 - 子のガードはメインと同じ拡張で、サブエージェントでは commit・push・PR・マージ・`git worktree` を拒否する。それ以外の書き込みは、作業ルートなどのガードの範囲で許される
-- 役割の `model` を指定すると `/subagent-model` より優先する。`backend: agy` の役割は `agy_model`（無ければ `model`）を `agy` に渡す
-- `agy` の子は、pi の子のガード（commit・push・PR・マージの拒否など）の外で動く。ヘッドレスでは書き込み系のツールが自動で断られるので、ファイルは変わらないが、読み取りの範囲は `agy` の設定に従う
-- `agy` の子の費用は 0 として扱う（`childCost` に足すのも 0）。フッターの額（Anthropic の額）は変わらない。`/usage` の内訳には、子のモデル名（`agy/<id>`）からプロバイダー `agy` として `agy $0.00` の行が出る（件数は全体の「N 件」に含まれる）。利用枠は `agy usage` で確かめる
+- 役割の `model` を指定すると `/subagent-model` より優先する
 - セッションの合計の件数と費用は、枝に残る `subagent` の結果の `details` から数え直す。断られた呼び出し（上限超過・未知の役割。`details` が無い）は数えない。ツールが例外で終わった呼び出しも `details` が残らないので、再開後は数えない
 - `harness.json` の `subagent.maxTasks` を変えたら、引数スキーマの上限に反映するには `/reload` か再起動が要る（呼び出し時の件数の判定は、その時点の設定で行う）
