@@ -7,7 +7,14 @@
   },
   "files": {
     "ignoreUnknown": true,
-    "includes": ["**", "!**/node_modules", "!package-lock.json", "!docs", "!**/*.md"]
+    "includes": [
+      "**",
+      "!**/node_modules",
+      "!package-lock.json",
+      "!docs",
+      "!**/*.md",
+      "!agent/settings.json"
+    ]
   },
   "formatter": {
     "enabled": true,

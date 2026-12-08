@@ -7,7 +7,8 @@
     "anthropic/claude-haiku-5-5",
     "openai-codex/*"
   ],
-  "lastChangelogVersion": "1.5.2",
+  "lastChangelogVersion": "1.8.0",
   "defaultProvider": "opencode-go",
-  "defaultModel": "deepseek-v4.1-flash"
+  "defaultModel": "deepseek-v4.1-flash",
+  "collapseChangelog": true
 }
