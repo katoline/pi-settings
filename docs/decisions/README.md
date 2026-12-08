@@ -26,6 +26,7 @@
 | [016](016-choose-target-repo.md) | PR・マージの対象リポジトリは、cwd がリポジトリでなければ配下から決め、`path` でも指定できる | 有効 | 2026-12-07 |
 | [017](017-agy-review-and-plan.md) | 設計・計画とレビューは、Antigravity CLI（`agy`）の Gemini 4 Neon で動かす | 有効 | 2026-12-07 |
 | [018](018-ask-user-free-input.md) | `ask_user` の選択肢には、常に「その他（自由入力）」を足す | 有効 | 2026-12-07 |
+| [019](019-bump-dev-pi-1.8.md) | 開発用の pi を 1.8.0 に上げる | 有効 | 2026-12-08 |
 
 ## 書式
 

@@ -1,8 +1,8 @@
-# pi 1.5.2 の API の要点
+# pi 1.8.0 の API の要点
 
 ## 概要
 
-このリポジトリで使う、または使う予定の pi の API と挙動。出典は pi 同梱のドキュメント（`~/.pi/agent/install/releases/1.5.2/node_modules/@earendil-works/pi-coding-agent/docs/`）と、必要に応じて `dist/` のコード。
+このリポジトリで使う、または使う予定の pi の API と挙動。出典は pi 同梱のドキュメント（`~/.pi/agent/install/releases/1.8.0/node_modules/@earendil-works/pi-coding-agent/docs/`）と、必要に応じて `dist/` のコード。
 
 ## 関連
 
