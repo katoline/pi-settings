@@ -4,6 +4,8 @@
 
 pi のユーザー設定。`agent/settings.json` に置き、`~/.pi/agent/settings.json` からリンクしている。pi 自身も書き換えるので、差分が出たらコミットするか戻す。
 
+ファイルは pi が書く形（`JSON.stringify` の 2 スペースインデント・末尾の改行なし）に合わせ、biome の対象から外している（`biome.json` の `files.includes`）。形を変えると、pi が書き込んだときに意図しない差分が出る。
+
 ## 関連
 
 - 決定：[008](../decisions/008-link-settings-json.md)
@@ -13,9 +15,10 @@ pi のユーザー設定。`agent/settings.json` に置き、`~/.pi/agent/settin
 
 | キー | 値 | 意味 |
 | --- | --- | --- |
-| `lastChangelogVersion` | `1.5.2` | 最後に変更履歴を表示した pi の版（pi が書く） |
+| `lastChangelogVersion` | `1.8.0` | 最後に変更履歴を表示した pi の版（pi が書く）。入れている pi の版より古いと、起動時に変更履歴を表示してこの値を書き換える。pi を更新したら、書き換わった値をコミットする |
 | `defaultProvider` | `opencode-go` | 起動時のプロバイダー（モデルを切り替えると pi が書き換える） |
 | `defaultModel` | `deepseek-v4.1-flash` | 起動時のモデル（同上） |
+| `collapseChangelog` | `true` | pi を更新した後の変更履歴を短く表示する |
 | `enabledModels` | `opencode-go/*`・Anthropic の 4 モデル（`claude-opus-5-5`・`claude-sonnet-5-5`・`claude-fable-5-2`・`claude-haiku-5-5`）・`openai-codex/*` | pi の `/model` などで選べるモデルを、Go・Anthropic の 4 モデル・Codex に絞る。ハーネスの `/models` はこれと別に、認証が済んだモデルを 3 グループに分けて出す（[features/harness-models-subagents.md](../features/harness-models-subagents.md)） |
 
 ## pi が書き換える場面
