@@ -23,7 +23,7 @@ pi のユーザー設定。`agent/settings.json` に置き、`~/.pi/agent/settin
 
 ## pi が書き換える場面
 
-- `/model` やモデルの切り替え：`defaultProvider` / `defaultModel`（pi 1.5.2 の `agent-session.js` で確認）
+- `/model` やモデルの切り替え：`defaultProvider` / `defaultModel`（pi 1.8.0 の `agent-session.js` の `setDefaultModelAndProvider` で確認）
 - pi を更新した後の初回起動：`lastChangelogVersion`
 - `/settings` で変えた設定
 

@@ -38,7 +38,7 @@
 - 更新は `turn_end`・`agent_end`・`model_select`・`session_start`。`message_end` は pi がメッセージを保存する前に呼ばれるので使わない
 - `harness/index.ts` で、`registerModels` より前に登録する。pi は同じイベントのハンドラを登録順に待つので、起動時のモデル選択のダイアログ（`registerModels` の `session_start`）の間も、フッターが出る
 - Codex・Go の取得は、`registerUsage` の第 3 引数で差し替えられる（テスト用。省略時は上のエンドポイントから取る）
-- 認証は Pi に保存された資格情報を `getProviderAuth` で取る（OAuth の期限が近ければ pi が更新する）。無ければ Codex は `$CODEX_HOME/auth.json` / `~/.codex/auth.json`、Go は `OPENCODE_API_KEY` を読むだけ（更新しない）
+- 認証は Pi に保存された資格情報を `getProviderAuth` で取る（OAuth の期限が近ければ pi が更新する）。無ければ Codex は `$CODEX_HOME/auth.json` / `~/.codex/auth.json`、Go は `OPENCODE_API_KEY`、それも無ければ `~/.pi/agent/auth.json` の `opencode-go` のキーを読むだけ（更新しない。`auth.json` のパスは `PI_CODING_AGENT_DIR` を見ずにホームからの固定パス）
 
 ## 既知の制約
 

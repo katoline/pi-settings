@@ -8,7 +8,7 @@ pi を起動してからプロンプトを処理し終えるまで、今の設�
 
 - コード：`agent/extensions/harness/index.ts`（登録の入口）、各サブディレクトリの `register.ts`（`pi.on(...)` のイベント）
 - 仕様：[harness-instructions.md](harness-instructions.md)・[harness-guards.md](harness-guards.md)・[harness-flow.md](harness-flow.md)・[harness-pr.md](harness-pr.md)・[harness-models-subagents.md](harness-models-subagents.md)・[harness-compaction.md](harness-compaction.md)・[usage.md](usage.md)
-- 図は 2026-11-28 時点のコードに合わせている。機能を変えたら、ここの図も合わせて直す
+- 図は 2026-12-08 時点のコードに合わせている。機能を変えたら、ここの図も合わせて直す
 
 ## 1. 全体の構成（起動時に読み込まれるもの）
 
@@ -20,6 +20,7 @@ flowchart LR
       H["harness/index.ts"]
       C["clear: /clear"]
       E["exit: /exit"]
+      N["notify: iPhone への通知"]
     end
     A["agents/<br/>scout・planner・worker・reviewer"]
     SK["skills/<br/>nix-setup ほか"]
@@ -146,12 +147,14 @@ flowchart TD
   Split -- "scout・planner・reviewer（読み取り専用）" --> Par["最大 4 件を並列に動かす"]
   Split -- "worker（書き込み可）" --> Ser["1 件ずつ順番に動かす"]
   Par --> Child["子プロセス<br/>pi --mode json -p --no-session<br/>harness 拡張だけを読む<br/>PI_SUBAGENT=1・subagent.md の指示"]
+  Par --> Agy["agy（Antigravity CLI）<br/>backend: agy の役割（planner・reviewer）"]
   Ser --> Child
+  Agy --> Rpt
   Child --> Rpt["報告: 変更ファイル・検証・未解決点<br/>費用はセッションに残り /usage に出る"]
   Rpt --> Main
 ```
 
-- 子のモデルの既定は `opencode-go/deepseek-v4.1-flash`（`/subagent-model` で変えられる）。`planner`・`reviewer` は `anthropic/claude-opus-5-5` に固定
+- 子のモデルの既定は `opencode-go/deepseek-v4.1-flash`（`/subagent-model` で変えられる）。`backend: agy` の役割（`planner`・`reviewer`）は Antigravity CLI の Gemini 4 Neon（`agy_model: gemini-4-neon-high`）で動く（`agy` が無い環境ではその役割は起動エラーになる。pi で動かすなら、役割の定義から `backend` を外すと `model` の `anthropic/claude-opus-5-5` で動く。[017](../decisions/017-agy-review-and-plan.md)）
 - 子は質問・commit・push・PR ができない。1 件の時間切れは 900 秒
 
 ## 6. そのほかの部品

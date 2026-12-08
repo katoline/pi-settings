@@ -13,7 +13,7 @@
 ## どちらの OS でも同じもの
 
 - `agent/` を `~/.pi/agent` にリンクする使い方（`scripts/install.sh` は bash と `ln` だけで動く）
-- 拡張（`harness`・`exit`・`clear`）・サブエージェントの役割の定義・スキル（`git-pull`・`nix-setup`）
+- 拡張（`harness`・`exit`・`clear`・`notify`）・サブエージェントの役割の定義・スキル（`git-pull`・`nix-setup`・`ui-compare`）
 - 設定の既定値（`workRoots`・`tempRoots`・`defaultBranches` など）
 - devShell の中身（Node 22。system の宣言だけが OS ごとに違う）
 

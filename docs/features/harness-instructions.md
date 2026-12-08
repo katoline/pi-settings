@@ -53,7 +53,7 @@ pi への固定の指示（作業の約束事）を、`AGENTS.md`（コンテキ
 - `write`・`edit`
 - bash の `git commit`・`git push`（`git -C <dir>` 形式を含む）
 - `harness_pr_create`・`harness_pr_merge` の成功（拒否・失敗は `isError` で返すので数えない）。bash の `gh pr create` は拒否されるので、コマンドの判定からは外した
-- `subagent` ツールで、書き込み可の役割（[harness-models-subagents.md](harness-models-subagents.md)）の依頼が 1 件以上成功した（`isFailed` でない）。`tool_execution_end` の結果の `details`（子の結果の配列。各要素の `writable` と失敗の判定）で判定する。pi 1.5.2 は、`tool_execution_end` の `result` に `details` を含めて渡す（e2e で確認）。読み取り専用の役割だけ、失敗、上限超過などの断りでは付かない
+- `subagent` ツールで、書き込み可の役割（[harness-models-subagents.md](harness-models-subagents.md)）の依頼が 1 件以上成功した（`isFailed` でない）。`tool_execution_end` の結果の `details`（子の結果の配列。各要素の `writable` と失敗の判定）で判定する。pi 1.8.0 は、`tool_execution_end` の `result` に `details` を含めて渡す（e2e で確認）。読み取り専用の役割だけ、失敗、上限超過などの断りでは付かない
 - `tool_execution_start`（`args` がある）でツール名とコマンドを `toolCallId` ごとに控え、`tool_execution_end`（`args` が無い）の同じ `toolCallId` で `isError` でないことを確かめて判定する
 
 リセットは、依頼の実行が始まるとき（`before_agent_start` の `messageType === "user"`）。`input` は実行中のステア・後続メッセージでもキュー投入時に発火するため、リセットには使わない。
@@ -64,4 +64,4 @@ pi への固定の指示（作業の約束事）を、`AGENTS.md`（コンテキ
 
 - bash の判定は `git commit` などの文字列の照合。`bash -c` の中や別名のコマンドは見ない（事故防止の補助なので許容）
 - 1 つの依頼の途中で成果物を作った後、最後の応答が単なる質問の確認でも、合図は付く
-- pi の作業中に次のメッセージを後続（followUp）としてキューに入れると、その回答にも合図が付くことがある。pi 1.5.2 は後続メッセージを新しい実行として始めず、同じエージェントループの中で渡すため（`before_agent_start` が発火せず、リセットされない）。合図が余計に付くだけでメッセージは壊れないので、直さない（2026-11-23 にユーザーが判断）
+- pi の作業中に次のメッセージを後続（followUp）としてキューに入れると、その回答にも合図が付くことがある。pi 1.8.0 は後続メッセージを新しい実行として始めず、同じエージェントループの中で渡すため（`before_agent_start` が発火せず、リセットされない）。合図が余計に付くだけでメッセージは壊れないので、直さない（2026-11-23 にユーザーが判断）
