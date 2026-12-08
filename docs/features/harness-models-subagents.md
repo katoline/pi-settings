@@ -6,7 +6,7 @@
 
 ## 関連
 
-- コード：`agent/extensions/harness/models/`（`catalog.ts`・`register.ts`）、`subagent/`（`agents.ts`・`child.ts`・`format.ts`・`register.ts`・`run.ts`。子を起動する本体は `run.ts` の `runSubagentTasks`で、`subagent` ツールと `harness_review` が共有する）、`lib/state.ts`、`agent/agents/`（`scout.md`・`planner.md`・`worker.md`・`reviewer.md`）、`agent/settings.json`（`enabledModels`）
+- コード：`agent/extensions/harness/models/`（`catalog.ts`・`effort.ts`・`register.ts`）、`subagent/`（`agents.ts`・`agy.ts`・`child.ts`・`format.ts`・`register.ts`・`run.ts`。子を起動する本体は `run.ts` の `runSubagentTasks`で、`subagent` ツールと `harness_review` が共有する）、`lib/state.ts`、`agent/agents/`（`scout.md`・`planner.md`・`worker.md`・`reviewer.md`）、`agent/settings.json`（`enabledModels`）
 - テスト：`tests/harness-models.test.ts`・`tests/harness-subagent.test.ts`・`tests/harness-config.test.ts`・`tests/harness-output.test.ts`・`tests/harness-e2e-subagent.test.ts`（偽のモデルで実際の pi を起動する）
 - 決定：[011](../decisions/011-no-worktree.md)（worktree を使わない）、[002](../decisions/002-provider-neutral-instructions.md)
 - 計画：[plan/phase-3-models-subagents.md](../plan/phase-3-models-subagents.md)（完了）

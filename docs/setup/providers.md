@@ -14,7 +14,7 @@ pi で使う 3 つのプロバイダーの認証方法と、利用状況の取�
 | プロバイダー | pi の ID | 認証 | 利用状況 |
 | --- | --- | --- | --- |
 | Codex（ChatGPT Plus / Pro） | `openai-codex` | pi の `/login openai-codex`（OAuth）。無ければ `$CODEX_HOME/auth.json` / `~/.codex/auth.json` を読む | 5 時間・週の使用率（`wham/usage`、非公式） |
-| OpenCode Go（サブスク） | `opencode-go` | pi に保存したキー、または環境変数 `OPENCODE_API_KEY` | 5 時間・週・月の使用率（`zen/go/v1/usage`、非公式） |
+| OpenCode Go（サブスク） | `opencode-go` | pi に保存したキー、または環境変数 `OPENCODE_API_KEY`。どちらも無ければ `~/.pi/agent/auth.json` の `opencode-go`（固定パス） | 5 時間・週・月の使用率（`zen/go/v1/usage`、非公式） |
 | Anthropic API | `anthropic` | API キー | この pi セッションの使用額（pi の見積もり） |
 
 ## 注意

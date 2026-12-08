@@ -48,7 +48,7 @@ pi の標準の要約（`core/compaction/utils.js` の `computeFileLists`・`for
 
 - `preparation.fileOps` の `edited`・`written` を変更したファイル、`read` のうち変更していないものを読んだファイルとし、それぞれ昇順に並べる
 - 要約の末尾に `<read-files>`・`<modified-files>` のタグで付ける（空の一覧は付けない）。返す `details` にも `{ readFiles, modifiedFiles }` を入れる
-- 前回の要約の一覧の引き継ぎ：pi の `prepareCompaction` は、前回の compaction エントリが拡張の要約（`fromHook: true`）だと、その `details` を `preparation.fileOps` に入れない（pi 1.5.2 の `compaction.js` の `extractFileOperations`）。そこで、イベントの `branchEntries` にあるすべての compaction エントリの `details`（`readFiles`・`modifiedFiles` の文字列の配列）を自分で読み、pi と同じく読んだファイル・変更したファイルに足す。最後の 1 件だけにしないのは、拡張の要約 → pi の標準の要約 → 拡張の要約、と交互に入ると、間の標準の要約が最初の拡張の要約の一覧を持たないため。pi が入れ済みの分とは集合で重ならない
+- 前回の要約の一覧の引き継ぎ：pi の `prepareCompaction` は、前回の compaction エントリが拡張の要約（`fromHook: true`）だと、その `details` を `preparation.fileOps` に入れない（pi 1.8.0 の `compaction.js` の `extractFileOperations`）。そこで、イベントの `branchEntries` にあるすべての compaction エントリの `details`（`readFiles`・`modifiedFiles` の文字列の配列）を自分で読み、pi と同じく読んだファイル・変更したファイルに足す。最後の 1 件だけにしないのは、拡張の要約 → pi の標準の要約 → 拡張の要約、と交互に入ると、間の標準の要約が最初の拡張の要約の一覧を持たないため。pi が入れ済みの分とは集合で重ならない
 
 ## モデルの選び方
 
