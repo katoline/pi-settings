@@ -19,7 +19,7 @@ pi のユーザー設定。`agent/settings.json` に置き、`~/.pi/agent/settin
 | `defaultProvider` | `opencode-go` | 起動時のプロバイダー（モデルを切り替えると pi が書き換える） |
 | `defaultModel` | `deepseek-v4.1-flash` | 起動時のモデル（同上） |
 | `collapseChangelog` | `true` | pi を更新した後の変更履歴を短く表示する |
-| `enabledModels` | `opencode-go/*`・Anthropic の 4 モデル（`claude-opus-5-5`・`claude-sonnet-5-5`・`claude-fable-5-2`・`claude-haiku-5-5`）・`openai-codex/*` | pi の `/model` などで選べるモデルを、Go・Anthropic の 4 モデル・Codex に絞る。ハーネスの `/models` はこれと別に、認証が済んだモデルを 3 グループに分けて出す（[features/harness-models-subagents.md](../features/harness-models-subagents.md)） |
+| `enabledModels` | `opencode-go/*`・Anthropic の 4 モデル（`claude-opus-5-5`・`claude-sonnet-5-5`・`claude-fable-5-2`・`claude-haiku-5-5`） | pi の `/model` などで選べるモデルを、Go・Anthropic の 4 モデルに絞る。Codex は使っていないので入れない（認証が無いまま `openai-codex/*` を入れると、起動時に「No models match pattern」の警告が出る。Codex を使うときは足す）。ハーネスの `/models` はこれと別に、認証が済んだモデルを 3 グループに分けて出す（[features/harness-models-subagents.md](../features/harness-models-subagents.md)） |
 
 ## pi が書き換える場面
 
