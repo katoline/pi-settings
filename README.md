@@ -1,6 +1,6 @@
 # pi-settings
 
-pi coding agent（`@earendil-works/pi-coding-agent` 1.5.2）の個人設定と拡張を置くリポジトリです。`agent/` は pi のエージェントディレクトリ `~/.pi/agent` と同じ構成にしてあり、`scripts/install.sh` でシンボリックリンクを張って使います。
+pi coding agent（`@earendil-works/pi-coding-agent` 1.8.0）の個人設定と拡張を置くリポジトリです。`agent/` は pi のエージェントディレクトリ `~/.pi/agent` と同じ構成にしてあり、`scripts/install.sh` でシンボリックリンクを張って使います。
 
 ## できること
 

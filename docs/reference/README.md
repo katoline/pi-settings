@@ -9,4 +9,4 @@
 | ファイル | 内容 | 調査日 |
 | --- | --- | --- |
 | [pi-coding-agent-settings.md](pi-coding-agent-settings.md) | 取り込み元リポジトリの機能一覧（何を・どう・なぜ） | 2026-11-22 |
-| [pi-api-notes.md](pi-api-notes.md) | このリポジトリで使う・使う予定の pi 1.5.2 の API の要点 | 2026-11-22 |
+| [pi-api-notes.md](pi-api-notes.md) | このリポジトリで使う・使う予定の pi 1.8.0 の API の要点 | 2026-11-22 |
