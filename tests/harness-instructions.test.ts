@@ -82,6 +82,30 @@ test("main.md は、subagent ツールの使い方（役割・自己完結した
   assert.match(main, /# 独立レビュー[\s\S]*`harness_review` を呼ぶ/);
 });
 
+test("main.md は、応答をわかりやすい日本語で書く規則と、送信前の見直しを書く", () => {
+  const main = loadInstructions("main");
+  assert.match(main, /# 言語/);
+  for (const rule of [
+    /1 文に 1 つのこと/,
+    /結論を先に/,
+    /修飾する語は、修飾される語のすぐ前/,
+    /1 段落は 1 つの話題/,
+    /直訳調/,
+    /専門用語/,
+    /同じものを指す語/,
+    /箇条書きか表/,
+    /中身を隠さない/,
+    /文体（です・ます調／だ・である調）/,
+    /送信する前に書いた文を読み直す/,
+  ]) {
+    assert.match(main, rule);
+  }
+  // 成果物の言語・原文のままにするもの・HTML タグの扱いは残す
+  assert.match(main, /成果物.*プロジェクトの既存ドキュメントに合わせる/);
+  assert.match(main, /原文のまま/);
+  assert.match(main, /HTML タグは使わない/);
+});
+
 test("指示ファイルが読めなければ、例外を出さず、差し込まない", async () => {
   const empty = mkdtempSync(path.join(tmpdir(), "pi-harness-"));
   const warn = console.warn;
