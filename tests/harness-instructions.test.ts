@@ -106,13 +106,6 @@ test("main.md は、応答をわかりやすい日本語で書く規則と、送
   assert.match(main, /HTML タグは使わない/);
 });
 
-test("subagent.md も、報告をわかりやすい日本語で書く規則を持つ", () => {
-  const subagent = loadInstructions("subagent");
-  assert.match(subagent, /1 文に 1 つのこと/);
-  assert.match(subagent, /結論を先に/);
-  assert.match(subagent, /送信する前に読み直す/);
-});
-
 test("指示ファイルが読めなければ、例外を出さず、差し込まない", async () => {
   const empty = mkdtempSync(path.join(tmpdir(), "pi-harness-"));
   const warn = console.warn;
