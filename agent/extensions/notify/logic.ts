@@ -72,11 +72,17 @@ export function stopMessage(text: string | undefined): string {
   return `Pi: ${truncateLine(line)}`;
 }
 
-/** ダイアログ通知の本文を組み立てる。タイトルが無ければ既定文にする */
+/**
+ * ダイアログ通知の本文を組み立てる。タイトルが無ければ既定文にする。
+ *
+ * 見出しは、チェックリスト全体のように長いことがある（`plan_propose` の確定ダイアログなど）。
+ * そのまま本文にすると push の上限（web-push は 4KB 前後）を超えて送信に失敗する（HTTP 413）ので、
+ * 完了通知と同じく先頭の 1 行だけを使い、最大 100 文字に切る。
+ */
 export function notificationMessage(title: string | undefined): string {
-  const trimmed = title?.trim();
-  if (trimmed === undefined || trimmed === "") return NOTIFICATION_FALLBACK;
-  return `Pi: 確認待ち（${trimmed}）`;
+  const line = title === undefined ? undefined : firstNonEmptyLine(title);
+  if (line === undefined) return NOTIFICATION_FALLBACK;
+  return `Pi: 確認待ち（${truncateLine(line)}）`;
 }
 
 /** 完了通知の JSON を組み立てる */
