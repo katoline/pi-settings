@@ -19,6 +19,8 @@ export interface HarnessConfig {
   selectModelOnStartup: boolean;
   /** 要約（compaction）に使うモデル（`provider/id`）。空なら今のモデル */
   compactionModel: string;
+  /** 文脈の使用率がこの割合(%)以上になったら自動で要約する。1〜100 */
+  autoCompactPercent: number;
   subagent: SubagentLimits;
   flow: FlowLimits;
 }
@@ -69,6 +71,10 @@ function expandHome(p: string, home: string): string {
 const isPositiveInt = (v: unknown): v is number =>
   typeof v === "number" && Number.isInteger(v) && v > 0;
 
+/** 1〜100 の整数だけを受け付ける（0 や 101、小数、数値でない値は既定の 50 にする） */
+const isPercent = (v: unknown): v is number =>
+  typeof v === "number" && Number.isInteger(v) && v >= 1 && v <= 100;
+
 /** pi のエージェントディレクトリ（`PI_CODING_AGENT_DIR`、既定は ~/.pi/agent） */
 export function resolveAgentDir(home: string, env: NodeJS.ProcessEnv): string {
   return env.PI_CODING_AGENT_DIR || path.join(home, ".pi", "agent");
@@ -105,6 +111,9 @@ export function loadConfig(
         }
         if (typeof o.compactionModel === "string" && parseRef(o.compactionModel.trim())) {
           merged.compactionModel = o.compactionModel.trim();
+        }
+        if (isPercent(o.autoCompactPercent)) {
+          merged.autoCompactPercent = o.autoCompactPercent;
         }
         if (o.subagent && typeof o.subagent === "object") {
           const sub = o.subagent as Record<string, unknown>;

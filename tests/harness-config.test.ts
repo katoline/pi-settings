@@ -170,3 +170,23 @@ test("compactionModel は既定で空。provider/id の形の文字列だけ上�
     assert.equal(loadConfig("/Users/u", f, {}).compactionModel, "", String(bad));
   }
 });
+
+test("autoCompactPercent は既定で 50", () => {
+  assert.equal(loadConfig("/Users/u", path.join(tmp, "none.json"), {}).autoCompactPercent, 50);
+});
+
+test("autoCompactPercent は 1〜100 の整数だけ上書きでき、壊れた値は既定の 50 のまま", () => {
+  const ok = path.join(tmp, "acp-ok.json");
+  for (const v of [1, 35, 100]) {
+    writeFileSync(ok, JSON.stringify({ autoCompactPercent: v }));
+    assert.equal(loadConfig("/Users/u", ok, {}).autoCompactPercent, v, String(v));
+  }
+  const bad = path.join(tmp, "acp-bad.json");
+  for (const v of [0, 101, -5, 1.5, 50.1, "50", null, true, [50], { percent: 50 }]) {
+    writeFileSync(bad, JSON.stringify({ autoCompactPercent: v }));
+    assert.equal(loadConfig("/Users/u", bad, {}).autoCompactPercent, 50, String(v));
+  }
+  // キーが無い上書きでも既定のまま
+  writeFileSync(bad, JSON.stringify({ workRoots: ["~/x"] }));
+  assert.equal(loadConfig("/Users/u", bad, {}).autoCompactPercent, 50);
+});
