@@ -27,6 +27,7 @@
 | [017](017-agy-review-and-plan.md) | 設計・計画とレビューは、Antigravity CLI（`agy`）の Gemini 4 Neon で動かす | 有効 | 2026-12-07 |
 | [018](018-ask-user-free-input.md) | `ask_user` の選択肢には、常に「その他（自由入力）」を足す | 有効 | 2026-12-07 |
 | [019](019-bump-dev-pi-1.8.md) | 開発用の pi を 1.8.0 に上げる | 有効 | 2026-12-08 |
+| [020](020-auto-compaction-at-percent.md) | 自動コンパクションは、ハーネスの拡張が使用率（%）で判定する | 有効 | 2026-12-10 |
 
 ## 書式
 

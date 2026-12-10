@@ -14,7 +14,7 @@ pi coding agent（`@earendil-works/pi-coding-agent` 1.8.0）の個人設定と�
 | 計画と自律ループ | ファイルを変更する依頼を、完了条件つきの計画にして確定してから、完了まで質問せずに進めます。計画づくりの質問（`ask_user`）の選択肢には「その他（自由入力）」が付き、どれでもない回答は文章で入力できます。`/plan` で状況の確認・再開・停止・破棄ができます | [harness-flow.md](docs/features/harness-flow.md) |
 | 検証と独立レビュー | 完了は、根拠・検証（`harness_verify`）・独立レビュー（`harness_review`。Antigravity CLI の `agy` の Gemini 4 Neon で動く）で判定し、完了報告を作ります | [harness-flow.md](docs/features/harness-flow.md) |
 | PR の作成とマージ | 作業が終わったら `harness_pr_create` で PR を作ります。マージは依頼されたときだけ、CI を待って確認ダイアログを出してから行います。セッションの cwd がリポジトリでない親ディレクトリでも、配下のリポジトリ（1 つなら自動、複数なら `path` で指定）で作れます | [harness-pr.md](docs/features/harness-pr.md) |
-| 利用状況と要約 | フッターに使用率や使用額を出し、`/usage` でまとめて見られます。会話の要約は日本語で作り直します | [usage.md](docs/features/usage.md)・[harness-compaction.md](docs/features/harness-compaction.md) |
+| 利用状況と要約 | フッターに使用率や使用額を出し、`/usage` でまとめて見られます。会話の要約は日本語で作り直し、文脈の使用率が 50% になったら実行の区切りで自動でも要約します | [usage.md](docs/features/usage.md)・[harness-compaction.md](docs/features/harness-compaction.md) |
 | /exit | `/quit` と同じ終了処理を `/exit` でも呼べます | [exit.md](docs/features/exit.md) |
 | /clear | 会話を空にして新しいセッションを始めます（`/new` と同じ） | [clear.md](docs/features/clear.md) |
 | iPhone への通知 | 応答が終わって入力待ちになったときと、実行中に確認ダイアログが出たときに、dotfiles の通知フック（`~/.claude/hooks/notify.sh`）で iPhone へ通知します | [notify.md](docs/features/notify.md) |

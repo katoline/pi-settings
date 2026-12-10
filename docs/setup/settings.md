@@ -57,5 +57,6 @@ pi はロックを取ってから `writeFileSync` でリンク先に書き込む
 | キー | 既定 | 意味 |
 | --- | --- | --- |
 | `compactionModel` | `""` | 要約（compaction）に使うモデル（`provider/id`、例 `opencode-go/deepseek-v4.1-flash`）。空なら今のモデル。`provider/id` の形でない文字列・文字列でない値は無視して既定（空） |
+| `autoCompactPercent` | 50 | 文脈の使用率がこの割合（%）以上になったら、実行の区切り（`agent_before_settle`）で自動でも要約する。1〜100 の整数だけ採用し、それ以外（0・101・小数・数値でない値）は既定の 50 |
 
 型が違う値（boolean でない・正の整数でない）は無視して既定を使う。`subagent`・`flow` は、キーごとに正の整数だけ採用する。

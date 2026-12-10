@@ -19,6 +19,7 @@ export const config: HarnessConfig = {
   defaultBranches: ["main", "master"],
   selectModelOnStartup: false,
   compactionModel: "",
+  autoCompactPercent: 50,
   subagent: { maxTasks: 8, maxConcurrency: 4, timeoutSeconds: 900, maxTotal: 64 },
   flow: { maxCyclesPerItem: 3, maxContinuations: 200, maxMinutes: 240, maxNoProgress: 3 },
 };
