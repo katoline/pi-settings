@@ -15,7 +15,7 @@ pi のユーザー設定。`agent/settings.json` に置き、`~/.pi/agent/settin
 
 | キー | 値 | 意味 |
 | --- | --- | --- |
-| `lastChangelogVersion` | `1.8.0` | 最後に変更履歴を表示した pi の版（pi が書く）。入れている pi の版より古いと、起動時に変更履歴を表示してこの値を書き換える。pi を更新したら、書き換わった値をコミットする |
+| `lastChangelogVersion` | `1.10.0` | 最後に変更履歴を表示した pi の版（pi が書く）。入れている pi の版より古いと、起動時に変更履歴を表示してこの値を書き換える。pi を更新したら、書き換わった値をコミットする |
 | `defaultProvider` | `opencode-go` | 起動時のプロバイダー（モデルを切り替えると pi が書き換える） |
 | `defaultModel` | `deepseek-v4.1-flash` | 起動時のモデル（同上） |
 | `collapseChangelog` | `true` | pi を更新した後の変更履歴を短く表示する |
@@ -23,7 +23,7 @@ pi のユーザー設定。`agent/settings.json` に置き、`~/.pi/agent/settin
 
 ## pi が書き換える場面
 
-- `/model` やモデルの切り替え：`defaultProvider` / `defaultModel`（pi 1.8.0 の `agent-session.js` の `setDefaultModelAndProvider` で確認）
+- `/model` やモデルの切り替え：`defaultProvider` / `defaultModel`（pi 1.10.0 の `agent-session.js` の `setDefaultModelAndProvider` で確認）
 - pi を更新した後の初回起動：`lastChangelogVersion`
 - `/settings` で変えた設定
 
