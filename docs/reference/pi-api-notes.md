@@ -21,19 +21,24 @@
 
 | イベント | 用途 | 要点 |
 | --- | --- | --- |
-| `tool_call` | ガード | 実行前に呼ばれる。`{ block: true, reason }` で止める。`event.input` を書き換えられる。**フックが例外を投げるとツールは実行される**ので、判定は try/catch で拒否に倒す |
+| `tool_call` | ガード | 実行前に呼ばれる。`{ block: true, reason }` で止める。`event.input` を書き換えられる。ハンドラが例外を投げると、ツールは実行されず、例外の内容をエラーのツール結果にして返す（fail-closed。`pi-agent-core` の `agent-loop.js` が `beforeToolCall` の例外を `createErrorToolResult` にし、`pi-coding-agent` の `agent-session.js` の `_beforeToolCall` は `Extension failed, blocking execution: …` にして再 throw する）。ただし、ハーネスは `guards/register.ts` のラッパーで例外をすべて block に変換しているので、どちらに倒れても止まる |
 | `tool_result` | 出力の秘匿 | ツールの結果を書き換えられる |
 | `input` | マージ依頼の判定 | ユーザーの生の入力（`/skill:…` の展開前）。`event.source`（`interactive` / `rpc` / `extension`）、`event.streamingBehavior`（待機中は `undefined`） |
 | `user_bash` | — | ユーザーが `!` / `!!` で実行するコマンド。**`tool_call` は通らない**（2026-11-23 に確認。ガードの対象外で、決定 005 の前提が成り立つ）。拡張は `user_bash` で横取りできるが、ハーネスは何も登録しない。確認した場所：`dist/modes/interactive/interactive-mode.js` の `handleBashCommand`（`emitUserBash` → `session.executeBash`）と `dist/core/agent-session.js` の `executeBash`（`tool_call` を出さずに実行）。`tool_call` を出すのは `_beforeToolCall`（モデルのツール呼び出し）だけ。docs/extensions.md の「User Bash Events」にも `!` は `user_bash` とある |
-| `before_agent_start` | 固定の指示 | `systemPromptOptions.sections.<名前>` に名前つきセクションを差し込める |
+| `before_agent_start` | 固定の指示 | `systemPromptOptions.sections.<名前>` に名前つきセクションを差し込める。pi 1.9.1 から、システムプロンプトに送るモデル名の `model` セクションが入る（`sections` ではなく `systemPromptOptions.model`。1.10.0 で、モデルを切り替えた後に前のモデル名を返す不具合が直った。`_currentBaseSystemPromptOptions` が毎回 `model` を入れ直す）。`sections` を展開して差し込む拡張は、pi のセクションを消さない |
+| `agent_start` | 状態の更新 | 低レベルの実行が始まる（`notify` は実行中を覚える） |
 | `agent_before_settle` | 自律ループ | 止まる直前に呼ばれ、継続を要求できる |
+| `agent_end` | 状態の更新 | 低レベルの実行が終わる。まだ自動の継続（再試行・要約のやり直し・キューしたメッセージ）があることがある |
+| `agent_settled` | 通知（`notify`） | 自動の継続が無くなった最後に呼ばれる。`agent_end` は実行の区切りで、まだ続くことがある |
+| `ui_prompt_start` | 通知（`notify`） | 拡張のダイアログや画面がユーザーを待ち始めるとき（`ui_prompt_end` は待ち終わり） |
 | `message_end` | 完了の合図・使用額 | 確定したメッセージ。書き換えられる |
 | `session_before_compact` | 要約 | 要約を差し替えられる |
-| `session_start` / `model_select` / `agent_end` | 状態の更新 | `session_start` の `reason` は `startup` / `reload` / `new` / `resume` / `fork` |
+| `session_start` / `model_select` | 状態の更新 | `session_start` の `reason` は `startup` / `reload` / `new` / `resume` / `fork` |
 
 ## 拡張の API
 
-- `pi.registerCommand`・`pi.registerTool`・`pi.registerShortcut`・`pi.setActiveTools` / `pi.getActiveTools`・`pi.appendEntry`・`pi.exec(cmd, args, { cwd, timeout })`
+- `pi.registerCommand`・`pi.registerTool`・`pi.registerShortcut`・`pi.setActiveTools` / `pi.getActiveTools`・`pi.appendEntry`・`pi.appendUsage`・`pi.exec(cmd, args, { cwd, timeout })`
+- `pi.appendUsage(record)`：セッションのメッセージが持たないモデルの利用を記録する（`{ kind, provider, model, usage, note? }`。`usage` は `{ input, output, cacheRead, cacheWrite, totalTokens, cost: { input, output, cacheRead, cacheWrite, total } }`）。セッションに `type: "usage"` のエントリとして入り、LLM のコンテキストには入らず、画面にも出ない。pi 本体のフッターの費用、`/session` のモデル別の内訳、トークンの合計に数えられる。ハーネスは、サブエージェントの利用を `kind: "subagent"` で記録する（[features/usage.md](../features/usage.md)）
 - `ctx.ui.confirm` / `select` / `input`（ダイアログ）、`ctx.ui.notify`・`setStatus`・`setWidget`・`setEditorText` / `getEditorText` / `pasteToEditor`
 - `ctx.hasUI`：TUI と RPC では true、`--print` と JSON モードでは false
 - `ctx.model`・`ctx.modelRegistry`（`getProviderAuth`・`complete`・`streamSimple`）・`ctx.sessionManager`（`getBranch()`）
