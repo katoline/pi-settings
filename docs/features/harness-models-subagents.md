@@ -89,7 +89,9 @@ worktree で隔離しないため、同じ作業ツリーに複数の子が同�
 
 ## 費用の集計
 
-子の `message_end` の `usage.cost` を `ChildResult.usage` に集め、終了ごとに `Runtime.childCost`（サブエージェントの費用の合計）に足す。`agy` の子は使用量を返さないので、0 として扱う（[決定 017](../decisions/017-agy-review-and-plan.md)）。件数と同じく、`session_start`・`session_tree` でセッションの枝の `subagent` の結果（各要素の `usage.cost` の合計）から数え直す。`Runtime.childCost` は、要約（compaction）のハーネスの記録に使う（[harness-compaction.md](harness-compaction.md)）。フッターと `/usage` の表示は `Runtime.childCost` を使わず、`usage/children.ts` でセッションの全エントリ（捨てた分岐も含む）から、プロバイダーごとに数える（[usage.md](usage.md)）。
+子の `message_end` の `usage`（`input`・`output`・`cacheRead`・`cacheWrite`・`totalTokens`・`cost.total`）を `ChildResult.usage` に集め、終了ごとに `Runtime.childCost`（サブエージェントの費用の合計）に足す。`agy` の子は使用量を返さないので、0 として扱う（[決定 017](../decisions/017-agy-review-and-plan.md)）。件数と同じく、`session_start`・`session_tree` でセッションの枝の `subagent` の結果（各要素の `usage.cost` の合計）から数え直す。`Runtime.childCost` は、要約（compaction）のハーネスの記録に使う（[harness-compaction.md](harness-compaction.md)）。フッターと `/usage` の表示は `Runtime.childCost` を使わず、`usage/children.ts` でセッションの全エントリ（捨てた分岐も含む）から、プロバイダーごとに数える（[usage.md](usage.md)）。
+
+子の実行の後（`rt.childCost` に足した直後）に、`pi.appendUsage({kind: "subagent", provider, model, usage, note})` で、子の使用量をセッションの usage エントリにも記録する（`subagent/child.ts` の `usageRecord`。`model` は ID だけ、`note` は `<役割> <題名>`）。これで、pi 本体のフッターと `/session` にも子の分が入り、ハーネスの Anthropic の額（`usage` 拡張）もこのエントリから数える（details からは足さないので二重にならない）。記録しないのは、プロバイダーが分からない子（`agy` の子は使用量を返さない）、ターンが 0 の子（中断・起動の失敗）、キャッシュの分も含めてすべて 0 の子。記録に失敗しても、子の結果は失わない（握りつぶして続ける）。
 
 ## 完了の合図との関係
 

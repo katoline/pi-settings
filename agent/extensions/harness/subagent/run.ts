@@ -2,7 +2,11 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import type { AgentToolUpdateCallback, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type {
+  AgentToolUpdateCallback,
+  ExtensionAPI,
+  ExtensionContext,
+} from "@earendil-works/pi-coding-agent";
 import type { Runtime } from "../lib/runtime.ts";
 import { type AgentDef, isReadOnlyAgent, loadAgents } from "./agents.ts";
 import { AGY_COMMAND, agyLabel, agyModelId, runAgyChild } from "./agy.ts";
@@ -13,6 +17,7 @@ import {
   piInvocation,
   runChild,
   runScheduled,
+  usageRecord,
 } from "./child.ts";
 import { formatReport, resultLine, startLine } from "./format.ts";
 
@@ -38,8 +43,11 @@ export type RunOutcome =
 /**
  * サブエージェントの依頼を実行する。`subagent` ツールと、`harness_review`（reviewer を起動する）が共有する。
  * 起動した件数と費用は `rt` に積む（再開時は、セッションの枝に残る結果から数え直す）。
+ * 子の使用量は、`pi.appendUsage()` でセッションの usage エントリにも記録する（pi 本体のフッターと
+ * `/session` に、子の分が入る。`usage` 拡張の Anthropic の額も、このエントリから数える）。
  */
 export async function runSubagentTasks(
+  pi: ExtensionAPI,
   rt: Runtime,
   tasks: readonly SubagentTask[],
   ctx: ExtensionContext,
@@ -114,6 +122,15 @@ export async function runSubagentTasks(
           },
         );
         rt.childCost += result.usage.cost;
+        // 子の使用量をセッションにも記録する。記録に失敗しても、子の結果は失わない
+        const record = usageRecord(result);
+        if (record) {
+          try {
+            pi.appendUsage(record);
+          } catch {
+            // 記録できなくても、作業は続ける
+          }
+        }
         running.delete(i);
         showWidget();
         ctx.ui.notify(resultLine(result), isFailed(result) ? "warning" : "info");

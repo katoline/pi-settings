@@ -1,12 +1,18 @@
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import path from "node:path";
+import type { UsageRecord } from "@earendil-works/pi-coding-agent";
+import { parseRef } from "../models/catalog.ts";
 import { type AgentDef, isReadOnlyAgent } from "./agents.ts";
 
 export interface ChildUsage {
   turns: number;
   input: number;
   output: number;
+  cacheRead: number;
+  cacheWrite: number;
+  totalTokens: number;
+  /** pi の見積もり（USD）。子のメッセージの `usage.cost.total` の合計 */
   cost: number;
 }
 
@@ -25,6 +31,10 @@ export interface ChildResult {
   timedOut: boolean;
   /** 書き込み可の役割で動かした（読み取り専用ではない） */
   writable: boolean;
+  /** 子の最後の assistant メッセージのプロバイダー（agy の子は返さないので無い） */
+  provider?: string;
+  /** 子の最後の assistant メッセージのモデル（`provider/id` ではない ID だけ） */
+  usageModel?: string;
 }
 
 export const OUTPUT_CAP = 50 * 1024;
@@ -102,13 +112,21 @@ interface JsonEvent {
     content?: { type?: string; text?: string }[];
     stopReason?: string;
     errorMessage?: string;
+    provider?: string;
     model?: string;
-    usage?: { input?: number; output?: number; cost?: { total?: number } };
+    usage?: {
+      input?: number;
+      output?: number;
+      cacheRead?: number;
+      cacheWrite?: number;
+      totalTokens?: number;
+      cost?: { total?: number };
+    };
   };
 }
 
 export function emptyUsage(): ChildUsage {
-  return { turns: 0, input: 0, output: 0, cost: 0 };
+  return { turns: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: 0 };
 }
 
 /** 子の JSON イベントを、結果に取り込む */
@@ -118,7 +136,13 @@ export function absorbEvent(result: ChildResult, event: JsonEvent): void {
   result.usage.turns++;
   result.usage.input += msg.usage?.input ?? 0;
   result.usage.output += msg.usage?.output ?? 0;
+  result.usage.cacheRead += msg.usage?.cacheRead ?? 0;
+  result.usage.cacheWrite += msg.usage?.cacheWrite ?? 0;
+  result.usage.totalTokens += msg.usage?.totalTokens ?? 0;
   result.usage.cost += msg.usage?.cost?.total ?? 0;
+  // 費用を pi の usage エントリに記録するときの、プロバイダーとモデル名（agy の子は返さないので、前の値を残す）
+  if (msg.provider) result.provider = msg.provider;
+  if (msg.model) result.usageModel = msg.model;
   if (msg.stopReason) result.stopReason = msg.stopReason;
   if (msg.errorMessage) result.errorMessage = msg.errorMessage;
   const text = (msg.content ?? [])
@@ -128,6 +152,44 @@ export function absorbEvent(result: ChildResult, event: JsonEvent): void {
     .trim();
   // 最後に、テキストを含むメッセージが、報告
   if (text) result.output = text;
+}
+
+/**
+ * 子の使用量を、セッションに記録する `pi.appendUsage()` の形にする。記録しないときは undefined。
+ * - プロバイダーが分からない子（agy の子は使用量を返さない）
+ * - ターンが 0（中断・起動の失敗）
+ * - キャッシュの分も含めて、すべて 0
+ * モデルは、子が返した ID を使う（`provider/id` ではない）。返さなければ、役割に指定したモデルの ID。
+ */
+export function usageRecord(result: ChildResult): UsageRecord | undefined {
+  if (!result.provider) return undefined;
+  const usage = result.usage;
+  if (usage.turns === 0) return undefined;
+  const sum =
+    usage.input +
+    usage.output +
+    usage.cacheRead +
+    usage.cacheWrite +
+    usage.totalTokens +
+    usage.cost;
+  if (sum === 0) return undefined;
+  const totalTokens =
+    usage.totalTokens || usage.input + usage.output + usage.cacheRead + usage.cacheWrite;
+  return {
+    kind: "subagent",
+    provider: result.provider,
+    model: result.usageModel ?? parseRef(result.model)?.id ?? result.model,
+    usage: {
+      input: usage.input,
+      output: usage.output,
+      cacheRead: usage.cacheRead,
+      cacheWrite: usage.cacheWrite,
+      totalTokens,
+      // 子は合計だけを返すので、内訳は 0 にして合計を残す
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: usage.cost },
+    },
+    note: `${result.agent} ${result.title}`,
+  };
 }
 
 export function isFailed(r: ChildResult): boolean {

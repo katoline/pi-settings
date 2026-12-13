@@ -14,6 +14,7 @@ import {
   parseCodexUsage,
   parseOpenCodeGoUsage,
   sumProviderCost,
+  sumSubagentUsageCost,
   type UsageWindow,
 } from "./parse.ts";
 
@@ -222,6 +223,7 @@ function formatWindowDetail(window: UsageWindow, now: number): string {
 function formatDetails(
   state: UsageState,
   anthropicCost: number,
+  subagentAnthropicCost: number,
   children: SubagentCosts,
   now = Date.now(),
 ): string {
@@ -236,7 +238,9 @@ function formatDetails(
   };
   add("Codex", state.codex);
   add("OpenCode", state.go);
-  lines.push(formatAnthropicDetail(anthropicCost, children.byProvider.anthropic?.cost ?? 0));
+  // 「うちサブエージェント」は usage エントリの額にする（全体の額の内数。details から数えると、
+  // appendUsage の記録が無い過去のセッションで、全体の額を超えることがある）
+  lines.push(formatAnthropicDetail(anthropicCost, subagentAnthropicCost));
   lines.push(formatSubagentDetail(children));
   return lines.join("\n");
 }
@@ -259,7 +263,7 @@ export function registerUsage(
   const lastFetch: Record<ProviderName, number> = { codex: 0, go: 0 };
   const inflight = new Map<ProviderName, { controller: AbortController; promise: Promise<void> }>();
 
-  // サブエージェント（subagent・harness_review の子）の費用。全エントリから数える（捨てた分岐の分も課金済み）
+  // サブエージェント（subagent・harness_review の子）の費用の内訳。全エントリから数える（捨てた分岐の分も課金済み）
   const childCosts = (ctx: ExtensionContext): SubagentCosts => {
     try {
       return subagentCosts(ctx.sessionManager.getEntries());
@@ -268,22 +272,31 @@ export function registerUsage(
     }
   };
 
-  // このセッションで Anthropic に使った額（USD）。取得できなければ 0。親のメッセージに、プロバイダーが anthropic の子の費用を足す。
+  // このセッションで Anthropic に使った額のうち、ハーネスが pi.appendUsage() で記録した
+  // サブエージェントの分。`/usage` の Anthropic の行の「うちサブエージェント」に使う（全体の額の内数）
+  const subagentAnthropicCost = (ctx: ExtensionContext): number => {
+    try {
+      return sumSubagentUsageCost(ctx.sessionManager.getEntries());
+    } catch {
+      return 0;
+    }
+  };
+
+  // このセッションで Anthropic に使った額（USD）。取得できなければ 0。
+  // サブエージェントの費用は pi の usage エントリ（ハーネスの pi.appendUsage()）に入るので、ここでは足さない。
   // /tree で戻っても捨てた分岐の分は課金済みなので、今の分岐（getBranch）ではなく全エントリを合計する（pi 本体のフッターと同じ）
   // メインのモデルが Anthropic でないセッション（例：Anthropic の子だけを使った）でも額が出るよう、今のモデルでは判定しない
-  const anthropicCost = (ctx: ExtensionContext, children: SubagentCosts): number => {
-    let own = 0;
+  const anthropicCost = (ctx: ExtensionContext): number => {
     try {
-      own = sumProviderCost(ctx.sessionManager.getEntries());
+      return sumProviderCost(ctx.sessionManager.getEntries());
     } catch {
-      own = 0;
+      return 0;
     }
-    return own + (children.byProvider.anthropic?.cost ?? 0);
   };
 
   const render = (ctx: ExtensionContext): void => {
     if (!alive || ctx.hasUI === false) return;
-    const cost = anthropicCost(ctx, childCosts(ctx));
+    const cost = anthropicCost(ctx);
     // このセッションで Anthropic の使用が無いときは、$0.00 の行を出さない
     ctx.ui.setStatus(STATUS_KEY, formatStatus(state, cost > 0 ? cost : undefined));
   };
@@ -374,7 +387,10 @@ export function registerUsage(
         await Promise.all([...inflight.values()].map((entry) => entry.promise));
       }
       const children = childCosts(ctx);
-      ctx.ui.notify(formatDetails(state, anthropicCost(ctx, children), children), "info");
+      ctx.ui.notify(
+        formatDetails(state, anthropicCost(ctx), subagentAnthropicCost(ctx), children),
+        "info",
+      );
     },
   });
 }

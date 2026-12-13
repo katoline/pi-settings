@@ -484,8 +484,10 @@ export function registerFlow(pi: ExtensionAPI, rt: Runtime, deps: FlowDeps = {})
       if (previous && !previous.approved) task += buildRereviewNote(previous.summary);
       const fp = await fingerprint(ctx);
       // subagent ツールと同じ仕組みで reviewer を起動する。件数と費用は rt に積まれ、結果の details
-      // (children)に子の結果を残すので、再開時は subagentTotals が数え直す
+      // (children)に子の結果を残すので、再開時は subagentTotals が数え直す。子の使用量は
+      // pi.appendUsage() でセッションの usage エントリにも記録される
       const run = await runTasks(
+        pi,
         rt,
         [{ agent: "reviewer", title: "独立レビュー", task }],
         ctx,
