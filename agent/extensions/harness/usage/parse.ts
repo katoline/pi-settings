@@ -185,6 +185,25 @@ export function sumProviderCost(entries: readonly unknown[], provider = "anthrop
   return total;
 }
 
+/**
+ * セッションのエントリ列から、`pi.appendUsage()` で記録したサブエージェントの usage エントリの
+ * `usage.cost.total`（USD）を合計する。`kind` が `subagent` のものだけを数える。
+ * `/usage` の Anthropic の行の「うちサブエージェント」は、全体の額（`sumProviderCost`）の内数でなければならない。
+ * 子の結果の `details` から数えると、`appendUsage` の記録が無いセッションで全体の額を超えることがある。
+ */
+export function sumSubagentUsageCost(entries: readonly unknown[], provider = "anthropic"): number {
+  let total = 0;
+  for (const entry of entries) {
+    if (!isRecord(entry) || entry.type !== "usage" || entry.kind !== "subagent") continue;
+    if (entry.provider !== provider) continue;
+    const usage = entry.usage;
+    const cost =
+      isRecord(usage) && isRecord(usage.cost) ? finiteNumber(usage.cost.total) : undefined;
+    if (cost !== undefined && cost > 0) total += cost;
+  }
+  return total;
+}
+
 /** USD 金額を $0.42 の形式（小数 2 桁、四捨五入）にする。 */
 export function formatUsd(value: number): string {
   const safe = Number.isFinite(value) && value > 0 ? value : 0;
@@ -196,8 +215,9 @@ export function formatAnthropicStatus(cost: number): string {
 }
 
 /**
- * `/usage` の Anthropic の行。`cost` は、プロバイダーが anthropic のサブエージェントの費用（`subagentCost`）を含んだ額。
- * 同じ額がサブエージェントの行の内訳にも出るので、子の分があれば「うちサブエージェント」として示す（足すと二重になる）。
+ * `/usage` の Anthropic の行。`cost` は、セッションの usage エントリ（サブエージェントの分は `pi.appendUsage()` の記録）と
+ * メッセージから数えた額。`subagentCost` は、そのうち `kind: "subagent"` の usage エントリの額（`sumSubagentUsageCost`）で、
+ * `cost` の内数。「うちサブエージェント」として示す（足すと二重になる）。
  */
 export function formatAnthropicDetail(cost: number, subagentCost = 0): string {
   const children =

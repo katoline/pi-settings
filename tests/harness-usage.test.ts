@@ -10,6 +10,7 @@ import {
   parseCodexUsage,
   parseOpenCodeGoUsage,
   sumProviderCost,
+  sumSubagentUsageCost,
 } from "../agent/extensions/harness/usage/parse.ts";
 import { registerUsage } from "../agent/extensions/harness/usage/register.ts";
 import { runtime } from "./harness-helpers.ts";
@@ -56,6 +57,20 @@ test("formatUsd は小数 2 桁に丸める", () => {
   assert.equal(formatUsd(0.426), "$0.43");
   assert.equal(formatUsd(12.3), "$12.30");
   assert.equal(formatUsd(Number.NaN), "$0.00");
+});
+
+test("sumSubagentUsageCost は、kind が subagent の usage エントリだけを対象のプロバイダーで合計する", () => {
+  assert.equal(sumSubagentUsageCost([]), 0);
+  const entries = [
+    { type: "usage", kind: "subagent", provider: "anthropic", usage: { cost: { total: 0.25 } } },
+    // キャッシュウォームの usage エントリは、サブエージェントの分ではない
+    { type: "usage", kind: "cache_warm", provider: "anthropic", usage: { cost: { total: 0.5 } } },
+    { type: "usage", kind: "subagent", provider: "opencode-go", usage: { cost: { total: 3 } } },
+    { type: "usage", kind: "subagent", provider: "anthropic", usage: { cost: { total: 0.05 } } },
+    msg("anthropic", 9),
+    null,
+  ];
+  assert.ok(Math.abs(sumSubagentUsageCost(entries) - 0.3) < 1e-9);
 });
 
 test("Anthropic の表示文言", () => {
@@ -237,11 +252,21 @@ function setupUsage() {
   return { handlers, commands, fetched };
 }
 
-// 親の Anthropic $0.10、子は anthropic $0.25・opencode-go $0.50
+// 親の Anthropic $0.10（メッセージ）と子の Anthropic $0.25（pi.appendUsage の usage エントリ）、
+// 子は anthropic $0.25・opencode-go $0.50（details）
+const usageEntry = (provider: string, total: number) => ({
+  type: "usage",
+  kind: "subagent",
+  provider,
+  model: "m",
+  usage: { cost: { total } },
+});
+const parentEntries = [msg("anthropic", 0.1), msg("opencode-go", 3)];
+const childResults = [child("anthropic/haiku", 0.25), child("opencode-go/flash", 0.5)];
 const usageEntries = [
-  msg("anthropic", 0.1),
-  msg("opencode-go", 3),
-  toolResult("subagent", [child("anthropic/haiku", 0.25), child("opencode-go/flash", 0.5)]),
+  ...parentEntries,
+  toolResult("subagent", childResults),
+  usageEntry("anthropic", 0.25),
 ];
 
 function usageCtx(provider: string | undefined, entries: unknown[] = usageEntries) {
@@ -261,7 +286,7 @@ function usageCtx(provider: string | undefined, entries: unknown[] = usageEntrie
 
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 
-test("registerUsage: フッターの Anthropic の額に、プロバイダーが anthropic の子の費用を足し、今のモデルに関係なく出す", async () => {
+test("registerUsage: フッターの Anthropic の額は usage エントリから数え、今のモデルに関係なく出す", async () => {
   const { handlers, fetched } = setupUsage();
   const anthropic = usageCtx("anthropic");
   try {
@@ -285,6 +310,21 @@ test("registerUsage: フッターの Anthropic の額に、プロバイダーが
   }
 });
 
+test("registerUsage: 子の費用が details にだけある（usage エントリが無い）セッションでは、Anthropic の額に入れない", async () => {
+  const { handlers } = setupUsage();
+  // 過去のセッション（ハーネスが appendUsage を呼ぶ前）は、子の費用が details にしかない。
+  // details からも足すと、usage エントリと二重になるので、Anthropic の額は親のメッセージだけを数える
+  const s = usageCtx("anthropic", [...parentEntries, toolResult("subagent", childResults)]);
+  try {
+    handlers.get("session_start")?.({ reason: "startup" }, s.ctx);
+    await tick();
+    handlers.get("turn_end")?.({}, s.ctx);
+    assert.equal(s.statuses.at(-1), "Codex ! │ OpenCode ! │ Anthropic $0.10");
+  } finally {
+    handlers.get("session_shutdown")?.({}, s.ctx);
+  }
+});
+
 test("registerUsage: セッションに Anthropic の使用が無ければ、フッターに Anthropic の行を出さない", async () => {
   const { handlers } = setupUsage();
   const go = usageCtx("opencode-go", [
@@ -299,6 +339,21 @@ test("registerUsage: セッションに Anthropic の使用が無ければ、フ
   } finally {
     handlers.get("session_shutdown")?.({}, go.ctx);
   }
+});
+
+test("registerUsage: /usage の過去のセッション（usage エントリが無い）は、子の分を「うちサブエージェント」に出さない", async () => {
+  const { commands } = setupUsage();
+  // appendUsage の記録が無く、子の費用が details にだけあるセッション。全体の額は親のメッセージだけ
+  const { ctx, notices } = usageCtx("openai-codex", [
+    ...parentEntries,
+    toolResult("subagent", childResults),
+  ]);
+  await commands.get("usage")?.("", ctx);
+  const lines = notices[0]?.split("\n") ?? [];
+  assert.ok(lines[3]?.startsWith("Anthropic API: このセッション $0.10"), String(lines[3]));
+  assert.ok(!lines[3]?.includes("うちサブエージェント"), String(lines[3]));
+  // サブエージェントの行は、details から出る
+  assert.ok(lines[4]?.startsWith("サブエージェント: $0.75（2 件"), String(lines[4]));
 });
 
 test("registerUsage: /usage は Anthropic の行（子の分の注記つき）とサブエージェントの行を出す", async () => {

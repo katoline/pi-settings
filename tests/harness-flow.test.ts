@@ -74,7 +74,7 @@ const child = (over: Partial<ChildResult> = {}): ChildResult => ({
   output: "",
   exitCode: 0,
   stderr: "",
-  usage: { turns: 1, input: 0, output: 0, cost: 0 },
+  usage: { turns: 1, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: 0 },
   aborted: false,
   timedOut: false,
   writable: false,
@@ -140,7 +140,7 @@ function setup(o: SetupOptions = {}) {
   const reviewTasks: string[] = [];
   const deps: FlowDeps = {
     nixOnPath: () => o.nix ?? false,
-    runTasks: async (_rt, tasks, _ctx, signal) => {
+    runTasks: async (_pi, _rt, tasks, _ctx, signal) => {
       reviewTasks.push(...tasks.map((t) => t.task));
       return o.review?.(signal) ?? { kind: "ran", text: "", results: [child()] };
     },

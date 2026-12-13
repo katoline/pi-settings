@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, UsageRecord } from "@earendil-works/pi-coding-agent";
 import {
   isReadOnlyAgent,
   loadAgents,
@@ -23,6 +23,7 @@ import {
   runChild,
   runScheduled,
   subagentTotals,
+  usageRecord,
 } from "../agent/extensions/harness/subagent/child.ts";
 import {
   doneLine,
@@ -184,7 +185,16 @@ test("JSON イベントから、最後の報告と使用量を取り出す", () 
     message: {
       role: "assistant",
       content: [{ type: "text", text: "途中" }],
-      usage: { input: 10, output: 2, cost: { total: 0.01 } },
+      provider: "anthropic",
+      model: "claude-haiku-5-5",
+      usage: {
+        input: 10,
+        output: 2,
+        cacheRead: 4,
+        cacheWrite: 1,
+        totalTokens: 17,
+        cost: { total: 0.01 },
+      },
     },
   });
   absorbEvent(r, {
@@ -197,13 +207,52 @@ test("JSON イベントから、最後の報告と使用量を取り出す", () 
       role: "assistant",
       content: [{ type: "text", text: "最終報告" }],
       stopReason: "stop",
-      usage: { input: 5, output: 3, cost: { total: 0.02 } },
+      provider: "anthropic",
+      model: "claude-haiku-5-5",
+      usage: {
+        input: 5,
+        output: 3,
+        cacheRead: 2,
+        cacheWrite: 0,
+        totalTokens: 10,
+        cost: { total: 0.02 },
+      },
     },
   });
   absorbEvent(r, { type: "message_update" });
   assert.equal(r.output, "最終報告");
-  assert.deepEqual(r.usage, { turns: 2, input: 15, output: 5, cost: 0.03 });
+  assert.deepEqual(r.usage, {
+    turns: 2,
+    input: 15,
+    output: 5,
+    cacheRead: 6,
+    cacheWrite: 1,
+    totalTokens: 27,
+    cost: 0.03,
+  });
+  // 費用を pi の usage エントリに記録するための、プロバイダーとモデル（ID だけ）
+  assert.equal(r.provider, "anthropic");
+  assert.equal(r.usageModel, "claude-haiku-5-5");
   assert.equal(isFailed(r), false);
+});
+
+test("JSON イベント: プロバイダーとモデルを返さないメッセージは、前の値を残す", () => {
+  const r = blank();
+  absorbEvent(r, {
+    type: "message_end",
+    message: {
+      role: "assistant",
+      provider: "opencode-go",
+      model: "deepseek-v4.1-flash",
+      usage: { input: 1 },
+    },
+  });
+  absorbEvent(r, {
+    type: "message_end",
+    message: { role: "assistant", usage: { input: 2 } },
+  });
+  assert.equal(r.provider, "opencode-go");
+  assert.equal(r.usageModel, "deepseek-v4.1-flash");
 });
 
 test("テキストのない最後のメッセージ(ツール呼び出し)は、報告を上書きしない", () => {
@@ -217,6 +266,66 @@ test("テキストのない最後のメッセージ(ツール呼び出し)は、
     message: { role: "assistant", content: [{ type: "toolCall" }] },
   });
   assert.equal(r.output, "報告");
+});
+
+const usageResult = (over: Partial<ChildResult> = {}): ChildResult => ({
+  ...blank(),
+  agent: "worker",
+  title: "x の実装",
+  model: "opencode-go/deepseek-v4.1-flash",
+  provider: "opencode-go",
+  usageModel: "deepseek-v4.1-flash",
+  usage: {
+    turns: 2,
+    input: 100,
+    output: 20,
+    cacheRead: 30,
+    cacheWrite: 10,
+    totalTokens: 160,
+    cost: 0.03,
+  },
+  ...over,
+});
+
+test("usageRecord: 子の使用量を、pi.appendUsage の形（kind: subagent、モデルは ID だけ）にする", () => {
+  assert.deepEqual(usageRecord(usageResult()), {
+    kind: "subagent",
+    provider: "opencode-go",
+    model: "deepseek-v4.1-flash",
+    usage: {
+      input: 100,
+      output: 20,
+      cacheRead: 30,
+      cacheWrite: 10,
+      totalTokens: 160,
+      // 子は合計だけを返すので、内訳は 0 にして合計を残す
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0.03 },
+    },
+    note: "worker x の実装",
+  });
+});
+
+test("usageRecord: 子がモデルを返さないときは、役割に指定したモデルの ID を使う", () => {
+  assert.equal(usageRecord(usageResult({ usageModel: undefined }))?.model, "deepseek-v4.1-flash");
+  assert.equal(
+    usageRecord(usageResult({ usageModel: undefined, model: "deepseek-v4.1-flash" }))?.model,
+    "deepseek-v4.1-flash",
+  );
+});
+
+test("usageRecord: 記録しない子は undefined（agy 相当でプロバイダー無し、ターン 0、すべて 0）", () => {
+  // agy の子は使用量を返さないので、プロバイダーが無い
+  assert.equal(usageRecord(usageResult({ provider: undefined })), undefined);
+  // 中断・起動の失敗（ターン 0）
+  assert.equal(usageRecord(usageResult({ usage: emptyUsage() })), undefined);
+  // ターンはあるが、キャッシュも含めてすべて 0
+  assert.equal(usageRecord(usageResult({ usage: { ...emptyUsage(), turns: 1 } })), undefined);
+  // キャッシュの分だけでも、使っていれば記録する。totalTokens が無ければトークンの合計で補う
+  const cacheOnly = usageRecord(
+    usageResult({ usage: { ...emptyUsage(), turns: 1, cacheRead: 5 } }),
+  );
+  assert.equal(cacheOnly?.usage.cacheRead, 5);
+  assert.equal(cacheOnly?.usage.totalTokens, 5);
 });
 
 test("失敗の判定", () => {
@@ -309,7 +418,7 @@ test("agy の子: stdout 全体を報告にし、モデルは agy/<id>、使用�
   );
   assert.equal(r.output, "調査の結果です");
   assert.equal(r.model, "agy/gemini-4-neon-high");
-  assert.deepEqual(r.usage, { turns: 0, input: 0, output: 0, cost: 0 });
+  assert.deepEqual(r.usage, emptyUsage());
   assert.equal(r.exitCode, 0);
   assert.equal(r.writable, true);
   assert.equal(isFailed(r), false);
@@ -445,7 +554,10 @@ interface RegisteredTool {
   execute: (...a: unknown[]) => Promise<{ content: { text: string }[]; details: unknown }>;
 }
 
-function register(over: Parameters<typeof runtime>[0] = {}) {
+function register(
+  over: Parameters<typeof runtime>[0] = {},
+  opts: { appendUsageFails?: boolean } = {},
+) {
   const agentDir = path.join(tmp, `agentdir-${Math.random().toString(36).slice(2)}`);
   mkdirSync(path.join(agentDir, "agents"), { recursive: true });
   writeFileSync(
@@ -458,9 +570,15 @@ function register(over: Parameters<typeof runtime>[0] = {}) {
   );
   const tools: RegisteredTool[] = [];
   const handlers = new Map<string, Handler>();
+  // `pi.appendUsage()` に渡された記録
+  const usages: UsageRecord[] = [];
   const pi = {
     registerTool: (t: RegisteredTool) => tools.push(t),
     on: (name: string, h: Handler) => handlers.set(name, h),
+    appendUsage: (record: UsageRecord) => {
+      if (opts.appendUsageFails) throw new Error("appendUsage に失敗した");
+      usages.push(record);
+    },
   } as unknown as ExtensionAPI;
   const rt = runtime({ agentDir, ...over });
   registerSubagent(pi, rt);
@@ -478,7 +596,7 @@ function register(over: Parameters<typeof runtime>[0] = {}) {
   /** セッションのイベントを、枝 `branch` で呼ぶ */
   const emit = (name: string, branch: unknown[]) =>
     (handlers.get(name) as Handler)({}, { sessionManager: { getBranch: () => branch } });
-  return { tools, rt, run, emit, notified, agentDir };
+  return { tools, rt, run, emit, notified, agentDir, usages };
 }
 
 type Handler = (event: object, ctx: object) => Promise<unknown>;
@@ -522,9 +640,79 @@ test("subagent ツール: backend: agy の役割は agy を起動し、モデル
     assert.equal(d?.writable, false);
     assert.equal(isFailed(d as ChildResult), false);
     assert.match(s.notified[0] ?? "", /agy\/gemini-4-neon-high/);
+    // agy の子は使用量を返さないので、pi の usage エントリには記録しない
+    assert.deepEqual(s.usages, []);
   } finally {
     process.env.PATH = basePath;
   }
+});
+
+/** 起動する `pi` を差し替える（`child.ts` の `piInvocation` は `process.argv[1]` を見る） */
+async function withFakePi<T>(body: string, fn: () => Promise<T>): Promise<T> {
+  const file = path.join(tmp, `fake-pi-${Math.random().toString(36).slice(2)}.mjs`);
+  writeFileSync(file, body);
+  const original = process.argv[1];
+  process.argv[1] = file;
+  try {
+    return await fn();
+  } finally {
+    if (original !== undefined) process.argv[1] = original;
+  }
+}
+
+test("subagent ツール: 子の使用量を、pi.appendUsage でセッションに記録する", async () => {
+  const s = register();
+  const body = `
+    const ev = (m) => console.log(JSON.stringify({ type: "message_end", message: m }));
+    ev({
+      role: "assistant",
+      content: [{ type: "text", text: "調査の結果" }],
+      provider: "opencode-go",
+      model: "deepseek-v4.1-flash",
+      usage: { input: 10, output: 5, cacheRead: 2, cacheWrite: 0, totalTokens: 17, cost: { total: 0.01 } },
+      stopReason: "stop",
+    });
+  `;
+  const r = await withFakePi(body, () => s.run([{ agent: "scout", title: "調査", task: "x" }]));
+  assert.match(r.content[0]?.text ?? "", /1\/1 件が完了/);
+  assert.deepEqual(s.usages, [
+    {
+      kind: "subagent",
+      provider: "opencode-go",
+      model: "deepseek-v4.1-flash",
+      usage: {
+        input: 10,
+        output: 5,
+        cacheRead: 2,
+        cacheWrite: 0,
+        totalTokens: 17,
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0.01 },
+      },
+      note: "scout 調査",
+    },
+  ]);
+  // 費用の合計（Runtime）も、今までどおり積む
+  assert.equal(s.rt.childCost, 0.01);
+});
+
+test("subagent ツール: pi.appendUsage が失敗しても、子の結果は返す", async () => {
+  const s = register({}, { appendUsageFails: true });
+  const body = `
+    console.log(JSON.stringify({ type: "message_end", message: {
+      role: "assistant",
+      content: [{ type: "text", text: "完了" }],
+      provider: "opencode-go",
+      model: "m",
+      usage: { input: 1, output: 1, totalTokens: 2, cost: { total: 0.01 } },
+      stopReason: "stop",
+    } }));
+  `;
+  const r = await withFakePi(body, () => s.run([{ agent: "scout", title: "調査", task: "x" }]));
+  assert.match(r.content[0]?.text ?? "", /1\/1 件が完了/);
+  assert.match(r.content[0]?.text ?? "", /完了/);
+  assert.deepEqual(s.usages, []);
+  // 記録に失敗しても、費用の合計は積む
+  assert.equal(s.rt.childCost, 0.01);
 });
 
 test("subagent ツール: 未知の役割・件数の上限・セッションの合計の上限は、子を起動せずに断る", async () => {

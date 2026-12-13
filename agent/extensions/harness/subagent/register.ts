@@ -55,7 +55,7 @@ export function registerSubagent(pi: ExtensionAPI, rt: Runtime): void {
     }),
     executionMode: "sequential",
     async execute(_id, params, signal, onUpdate, ctx) {
-      const outcome = await runSubagentTasks(rt, params.tasks, ctx, signal, onUpdate);
+      const outcome = await runSubagentTasks(pi, rt, params.tasks, ctx, signal, onUpdate);
       if (outcome.kind === "refused")
         return { content: [{ type: "text" as const, text: outcome.text }], details: undefined };
       return {
