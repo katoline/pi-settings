@@ -154,7 +154,7 @@ flowchart TD
   Rpt --> Main
 ```
 
-- 子のモデルの既定は `opencode-go/deepseek-v4.1-flash`（`/subagent-model` で変えられる）。`backend: agy` の役割（`planner`・`reviewer`）は Antigravity CLI の Gemini 4 Neon（`agy_model: gemini-4-neon-high`）で動く（`agy` が無い環境ではその役割は起動エラーになる。pi で動かすなら、役割の定義から `backend` を外すと `model` の `anthropic/claude-opus-5-5` で動く。[017](../decisions/017-agy-review-and-plan.md)）
+- 子のモデルの既定は `opencode-go/deepseek-v4.1-flash`（`/subagent-model` で変えられる）。`backend: agy` の役割（`planner`・`reviewer`）は Antigravity CLI の Gemini 4 Neon（`agy_model: gemini-4-neon-high`）で動く（`agy` が無い環境ではその役割は起動エラーになる。pi で動かすなら、役割の定義から `backend` を外すと `model` の `anthropic/claude-opus-5-6` で動く。[017](../decisions/017-agy-review-and-plan.md)）
 - 子は質問・commit・push・PR ができない。1 件の時間切れは 900 秒
 
 ## 6. そのほかの部品

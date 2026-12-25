@@ -84,7 +84,7 @@
 
 ## 7. モデル選択（`H/models/`、`agent/settings.json`）
 
-- 起動時と `/models` で、OpenCode Go・Anthropic API（Opus 5.5・Sonnet 5.5・Fable 5.2・Haiku 5.5）・Codex から選ぶ
+- 起動時と `/models` で、OpenCode Go・Anthropic API（Opus 5.6・Sonnet 5.6・Fable 5.2・Haiku 5.5）・Codex から選ぶ
 - `enabledModels` で使えるモデルを絞る
 
 ## 8. 利用状況（`H/usage/`）

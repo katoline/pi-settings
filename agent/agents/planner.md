@@ -5,7 +5,7 @@ tools: read, grep, find, ls
 # agy（Antigravity CLI）の Gemini 4 Neon で動かす。`model` は agy を使わない環境（backend を外したとき）の pi のモデル
 backend: agy
 agy_model: gemini-4-neon-high
-model: anthropic/claude-opus-5-5
+model: anthropic/claude-opus-5-6
 ---
 
 あなたは、読み取り専用の設計・計画担当です。要件と、関係するコードを直接読んで、実装の計画を提案してください。
