@@ -421,6 +421,57 @@ export function checkProtectedWrite(abs: string, input: GuardInput): Verdict {
   return ALLOW;
 }
 
+const READ_ONLY_GIT_SUBS = new Set([
+  "log",
+  "show",
+  "diff",
+  "status",
+  "rev-parse",
+  "merge-base",
+  "blame",
+  "grep",
+  "ls-files",
+  "show-ref",
+  "describe",
+  "shortlog",
+  "reflog",
+  "cat-file",
+  "ls-tree",
+  "rev-list",
+  "for-each-ref",
+  "remote",
+  "config",
+  "fetch",
+  "show-branch",
+  "name-rev",
+  "check-ignore",
+  "check-attr",
+]);
+const GIT_GLOBAL_WITH_VALUE = new Set([
+  "-C",
+  "-c",
+  "--git-dir",
+  "--work-tree",
+  "--namespace",
+  "--super-prefix",
+  "--exec-path",
+  "--config-env",
+]);
+
+/** git のサブコマンドが読み取り専用か（前置オプションとその値を読み飛ばして判定） */
+function gitReadOnlySubcommand(args: Word[]): boolean {
+  for (let i = 0; i < args.length; i++) {
+    const v = args[i]?.value ?? "";
+    if (GIT_GLOBAL_WITH_VALUE.has(v)) {
+      i++;
+      continue;
+    }
+    if (v.startsWith("-")) continue;
+    return READ_ONLY_GIT_SUBS.has(v);
+  }
+  return false;
+}
+
 /** bash の、保護された場所への書き込み(リダイレクト先と、書き込み系コマンド・削除系コマンドの引数) */
 export function checkProtectedBash(inv: Invocation, input: GuardInput): Verdict {
   const verdicts: Verdict[] = [];
@@ -552,6 +603,8 @@ export function checkProtectedBash(inv: Invocation, input: GuardInput): Verdict 
         }
         checkWord(w);
       }
+    } else if (inv.name === "git" && gitReadOnlySubcommand(inv.args)) {
+      // 読み取り専用のサブコマンドは、変数で組み立てたリビジョンなどを書き込み先と誤認しない
     } else {
       let skipGitValue = false;
       for (const w of inv.args) {
@@ -569,7 +622,7 @@ export function checkProtectedBash(inv: Invocation, input: GuardInput): Verdict 
             continue;
           }
           if (
-            /^(-[A-Za-z]*[mF]|--message|--file|--grep|--grep-reflog|--author|--committer|--format|--pretty|--date|--since|--until|--encoding|--max-count|--skip)$/.test(
+            /^(-[A-Za-z]*[mF]|--message|--file|--grep|--grep-reflog|--author|--committer|--format|--pretty|--date|--since|--until|--encoding|--max-count|--skip|--git-dir|--work-tree|--namespace|--super-prefix|--exec-path|--config-env|-C|-c)$/.test(
               w.value,
             )
           ) {

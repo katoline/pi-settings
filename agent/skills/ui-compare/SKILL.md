@@ -12,13 +12,13 @@ disable-model-invocation: true
 
 スクリプトはすべてこのスキルのディレクトリ（この `SKILL.md` のあるディレクトリ。以下 `<スキルのディレクトリ>`）にある（`prepare-before.sh`・`shoot.mjs`・`build-report.mjs`・`verify-report.mjs`・`lib.mjs`）。使うのは bash と read だけにする。ユーザーに聞くときは、質問を書いてターンを終え、答えを待つ。
 
-作業用のファイル（撮影の仕様・画像・修正前のソース・サーバーのログ）と出力の HTML は、すべて pi の一時領域の**作業ディレクトリ**にまとめる。手順 1 の最初に次で作り、表示されたパスを以後そのまま（リテラルで）使う。
+作業用のファイル（撮影の仕様・画像・修正前のソース・サーバーのログ）と出力の HTML は、すべて pi の一時領域の**作業ディレクトリ**にまとめる。手順 1 の最初に次のコマンドで作業ディレクトリのパスを求めて表示し、表示されたパスを以後そのまま（リテラルで）使う。ディレクトリは、表示されたパスと親の pi 一時領域（`/private/tmp/pi-<uid>` または `/tmp/pi-<uid>`）を、具体的なパスを書いた `mkdir -p <作業ディレクトリ> && chmod 700 <pi の一時領域>` で作る（変数に入れたまま `mkdir` や `chmod` に渡すと、動的なパスとしてガードに止められる）。
 
 ```bash
-P="$( [ -d /private/tmp ] && echo /private/tmp || echo /tmp )/pi-$(id -u)"; W="$P/$(git rev-parse --show-toplevel | sed 's/[^A-Za-z0-9]/-/g')/ui-compare/$(date +%Y-%m-%d_%H%M%S)"; mkdir -p "$W" && chmod 700 "$P" && echo "$W"
+echo "$( [ -d /private/tmp ] && echo /private/tmp || echo /tmp )/pi-$(id -u)/$(git rev-parse --show-toplevel | sed 's/[^A-Za-z0-9]/-/g')/ui-compare/$(date +%Y-%m-%d_%H%M%S)"
 ```
 
-- `$P` は pi の一時領域（macOS は `/private/tmp/pi-<uid>`、Linux は `/tmp/pi-<uid>`。`/private/tmp` があるかで決める）。`$W` はその下の作業ディレクトリ
+- 表示されたパスが作業ディレクトリ（`$W` にあたる）、その上の `pi-<uid>` が pi の一時領域（`$P` にあたる）。以後は、この 2 つを具体的なパスとして使う
 - 作業ツリーの外なので、開発 DB の実データを含む画像がコミットに紛れ込まない。再起動などで消える。
 
 ## 手順

@@ -12,7 +12,7 @@
 
 ## 処理
 
-1. 作業ディレクトリを作る。親は pi の一時領域で、macOS は `/private/tmp/pi-<uid>`、Linux は `/tmp/pi-<uid>`（`/private/tmp` があるかで決める。どちらも権限 700）。その下の `<リポジトリのパスを記号に置き換えた名前>/ui-compare/<日付_時刻>/` に、撮影の仕様・画像・修正前のソース・サーバーのログ・HTML をまとめる（`SKILL.md` の手順 1 の 1 行で作る）
+1. 作業ディレクトリを作る。親は pi の一時領域で、macOS は `/private/tmp/pi-<uid>`、Linux は `/tmp/pi-<uid>`（`/private/tmp` があるかで決める。どちらも権限 700）。その下の `<リポジトリのパスを記号に置き換えた名前>/ui-compare/<日付_時刻>/` に、撮影の仕様・画像・修正前のソース・サーバーのログ・HTML をまとめる（`SKILL.md` の手順 1 のコマンドで求めたパスを使い、変数ではなく具体的なパスを書いた `mkdir -p`・`chmod 700` で作る。動的なパスの `mkdir`・`chmod` はハーネスのガードが止めるため）
 2. 差分（`--pr` なら `gh pr view` と `git fetch origin <base> pull/<番号>/head`・`git merge-base` で決めた PR の差分と本文）から、画面で違いが見える修正を選ぶ。画面に出ない修正は表の節にまとめる
 3. `prepare-before.sh`：基準のソースを `git archive` で作業ディレクトリへ展開し、作業ツリーの `node_modules` を clonefile で複製して、作業ツリーを指す symlink を複製先へ張り替える。未追跡の `.env*` は中身を読まずにリンクする（作業ツリー・index・ref には書き込まない。`--pr` で修正後側が作業ツリーと違うときは、修正後側の展開にも使う）
 4. 開発サーバーを `nohup … &` でバックグラウンドに起動し、ログを作業ディレクトリへ書く。起動コマンドは lockfile に合わせ（例: pnpm＋Next は `pnpm run dev -p <port>`、npm＋Vite は `npm run dev -- --port <port> --strictPort`、その他は `env PORT=<port> pnpm run dev`）、`flake.nix` があれば `nix develop -c` を前に付ける。`nohup` や `nix develop -c` の後ろでは `PORT=<port>` が環境変数の代入として扱われないため `env` を付ける。修正後側が作業ツリーで、既に開発サーバーが動いていればそれを使う

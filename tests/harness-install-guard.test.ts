@@ -244,9 +244,14 @@ test("保護パスの削除系コマンドと find による削除を拒否し�
   for (const cmd of [
     'git log --grep "$PATTERN"',
     'git log --author "$NAME"',
+    'R=HEAD; git log "$R"',
+    'git diff --stat "$BASE" "$HEAD_SHA"',
     'npm run test -- --grep "$PATTERN"',
     'sed -i "s/$OLD/$NEW/" file',
+    `echo "$W"`,
+    `mkdir -p /private/tmp/pi-501/app/ui-compare/2026-01-01_000000 && chmod 700 /private/tmp/pi-501`,
   ]) {
     assert.equal(at(cmd).kind, "allow", cmd);
   }
+  assert.equal(at(`mkdir -p "${HOME}/Dev/seino914/dotfiles/x"`).kind, "block");
 });
