@@ -31,7 +31,7 @@
 | `agent_end` | 状態の更新 | 低レベルの実行が終わる。まだ自動の継続（再試行・要約のやり直し・キューしたメッセージ）があることがある |
 | `agent_settled` | 通知（`notify`） | 自動の継続が無くなった最後に呼ばれる。`agent_end` は実行の区切りで、まだ続くことがある |
 | `ui_prompt_start` | 通知（`notify`） | 拡張のダイアログや画面がユーザーを待ち始めるとき（`ui_prompt_end` は待ち終わり） |
-| `message_end` | 完了の合図・使用額 | 確定したメッセージ。書き換えられる |
+| `message_end` | 完了の合図 | 確定したメッセージ。書き換えられる |
 | `session_before_compact` | 要約 | 要約を差し替えられる |
 | `session_start` / `model_select` | 状態の更新 | `session_start` の `reason` は `startup` / `reload` / `new` / `resume` / `fork` |
 

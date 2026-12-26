@@ -153,6 +153,34 @@ function setupModels(over: Parameters<typeof runtime>[0] = {}) {
   return { rt, command, emit, ctx, appended, mainModels, notes, selects };
 }
 
+test("/models <provider/id>: 登録済みのモデルに切り替える", async () => {
+  const s = setupModels();
+  await s.command("models", " anthropic/claude-opus-5-6 ");
+  assert.equal(s.selects.length, 0);
+  assert.equal(s.mainModels.length, 1);
+  assert.equal(s.notes.at(-1)?.level, "info");
+  assert.match(s.notes.at(-1)?.text ?? "", /メインのモデル: anthropic\/claude-opus-5-6/);
+});
+
+test("/models: 形式の誤った引数は、ダイアログを開かずに error で通知する", async () => {
+  for (const arg of ["deepseek-v4.1-flash", "x/", "/x"]) {
+    const s = setupModels();
+    await s.command("models", arg);
+    assert.equal(s.selects.length, 0, arg);
+    assert.deepEqual(s.mainModels, [], arg);
+    assert.equal(s.notes.length, 1, arg);
+    assert.equal(s.notes[0]?.level, "error", arg);
+    assert.match(s.notes[0]?.text ?? "", /`provider\/id` の形ではありません/, arg);
+  }
+});
+
+test("/models: 引数なしは、対話的に選ぶ（キャンセルなら変えない）", async () => {
+  const s = setupModels();
+  await s.command("models", "");
+  assert.equal(s.selects.length, 1);
+  assert.deepEqual(s.mainModels, []);
+});
+
 const savedModel = (model: string) => ({
   type: "custom",
   customType: "harness-subagent-model",

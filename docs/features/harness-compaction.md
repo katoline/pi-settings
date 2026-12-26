@@ -17,7 +17,7 @@
   - `register.ts`（`session_before_compact` のハンドラ）
   - `auto.ts`（自動の要約。`agent_before_settle` のハンドラ・切り取り位置の `chooseCutIndex`・使用率の判定 `reachesThreshold`・ファイルの一覧 `extractFileOps`）
 - 設定：`harness.json` の `compactionModel`・`autoCompactPercent`（[setup/settings.md](../setup/settings.md)）
-- テスト：`tests/harness-compaction.test.ts`（プロンプトの 5 項目と並び・追加の指示・記録のブロック・切り取り・ファイルの一覧・偽の pi と ctx でのハンドラ（追加の指示・一覧と details・切り取り・削る経路での呼び出し・出力の上限で切れたとき）・自動の要約（閾値の境界・切り取り位置・`keepRecentTokens`・前回の要約・失敗時））、`tests/harness-config.test.ts`（`compactionModel`・`autoCompactPercent`）
+- テスト：`tests/harness-compaction.test.ts`（プロンプトの 5 項目と並び・追加の指示・記録のブロック・切り取り・ファイルの一覧・偽の pi と ctx でのハンドラ（追加の指示・一覧と details・切り取り・削る経路での呼び出し・出力の上限で切れたとき）・自動の要約（閾値の境界・切り取り位置・`keepRecentTokens`・前回の要約・失敗時・時間切れ））、`tests/harness-config.test.ts`（`compactionModel`・`autoCompactPercent`）
 - 計画：[plan/phase-6-usage-compaction.md](../plan/phase-6-usage-compaction.md)
 - 利用状況との関係：[usage.md](usage.md)
 
@@ -44,7 +44,7 @@
 
 要約の末尾に、見出し「ハーネスの記録(確定した状態)」のブロックと、ファイルの一覧を、この順に、モデルを通さずそのまま付ける。記録のブロックの終わりには、切り取りの目印 `<!-- /harness-state -->` を付ける。
 
-- 計画（確定したときだけ）：チェックリスト・直近の検証（成功・失敗・未検証とコマンド）・直近の独立レビュー・PR（番号・タイトル・マージの有無・URL）・自分で判断したこと
+- 計画（確定したときだけ）：チェックリスト（完了して根拠がある項目は、その後ろに `- 根拠(id): …` として根拠も残す）・直近の検証（成功・失敗・未検証・中断とコマンド）・直近の独立レビュー（承認・却下・判定なし）・PR（番号・タイトル・マージの有無・URL）・自分で判断したこと
 - 確定した計画がなければ「確定した計画はありません」
 - サブエージェント：今のモデル・起動した数・費用（ドル。`Runtime` の値）
 
@@ -62,11 +62,12 @@ pi の標準の要約（`core/compaction/utils.js` の `computeFileLists`・`for
 
 - 実行が `completed` で終わったときだけ動く（エラー・中断では動かない）。pi の設定で自動コンパクションが無効（`compaction.enabled: false`）のときも動かない。`continue` は返さないので、flow の継続や完了の合図の判断は変えない
 - `ctx.compact()` は使わない。pi の `compact()` は実行中の処理を中断してから要約する（pi の仕様）ので、自律ループの途中で作業が止まる。境界にエントリを足すだけなら、実行を止めずに要約できる
-- 要約の本文は `summarizeText`（`/compact` と同じ）で作り、ハーネスの記録とファイルの一覧も同じように付ける
-- 要約する範囲は、前回の要約（投影の先頭から探した、メッセージを持つ最初の compaction エントリ。pi の `prepareCompaction` と同じ）の次から、切り取り位置まで。切り取り位置（`chooseCutIndex`）は、末尾から `compaction.keepRecentTokens`（pi の `settings.json` の値。既定 20000）以上を残す位置から下に向かって最初の「ターンの先頭（最初のメッセージが `user`）・セッションに保存済み・compaction でない」エントリ。新しいターンを優先して残す。決められない（要約するものが無い）ときは何もしない。要約する本文が無い（状態やシステムメッセージのエントリだけ）ときも何もしない
-- 使えるモデル・認証が無い、例外、エラー応答、出力の上限で切れた、要約が空：何も足さず、警告を通知する（会話は壊さない。pi 本体の自動コンパクション（ほぼいっぱいのとき）は残る）
+- 要約の本文は `summarizeText`（`/compact` と同じ）で作り、ハーネスの記録とファイルの一覧も同じように付ける。`summarizeText` には時間切れ（`AUTO_SUMMARY_TIMEOUT_MS`、180 秒）の `AbortSignal.timeout(...)` を渡す
+- 時間切れ・中断で要約が得られないときは何も足さず、「要約が時間切れまたは中断されたため、標準の自動コンパクションに任せます」と警告を通知する（モデル・認証が無い・要約が空のときの警告と区別する）
+- 要約する範囲は、前回の要約（投影の先頭から探した、メッセージを持つ最初の compaction エントリ。pi の `prepareCompaction` と同じ）の次から、切り取り位置まで。切り取り位置（`chooseCutIndex`）は、末尾から `compaction.keepRecentTokens`（pi の `settings.json` の値。`compaction.modelOverrides["<provider>/<id>"].keepRecentTokens` があればそれを優先し、次に共通の値、無ければ既定の 20000）以上を残す位置から下に向かって最初の「ターンの先頭・セッションに保存済み・compaction でない」エントリ。ターンの先頭は、最初のメッセージの `role` が `user`・`bashExecution`・`custom`・`branchSummary`・`compactionSummary` のいずれか（pi の `isTurnStartMessage` と同じ。`custom` には flow の継続メッセージ `harness-continue` なども含まれる）。新しいターンを優先して残す。決められない（要約するものが無い）ときは何もしない。要約する本文が無い（状態やシステムメッセージのエントリだけ）ときも何もしない
+- 使えるモデル・認証が無い、例外、エラー応答、出力の上限で切れた、要約が空、時間切れ・中断：何も足さず、警告を通知する（会話は壊さない。pi 本体の自動コンパクション（ほぼいっぱいのとき）は残る）
 - 成功したら「文脈の使用率が N% になったため、会話を要約しました」と通知する
-- 登録は flow より先（`index.ts` の `registerCompaction` → `registerFlow` の順）。`agent_before_settle` のハンドラは登録順に動くので、flow が足す継続メッセージ（`custom_message`）を、要約の対象にも切り取り位置にも入れない。継続メッセージは要約の後ろに足されるので失われない
+- 登録は flow より先（`index.ts` の `registerCompaction` → `registerFlow` の順）。`agent_before_settle` のハンドラは登録順に動くので、その境界で flow が足す継続メッセージ（`custom_message`）はまだ投影に入っておらず、要約の対象にも切り取り位置にも入らない。継続メッセージは要約の後ろに足されるので失われない。次の実行では `custom` のメッセージもターンの先頭として切り取り位置に選べる
 
 ## モデルの選び方
 

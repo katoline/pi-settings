@@ -1,5 +1,5 @@
 /**
- * 統合テスト（配置）: scripts/install.sh で配置したエージェントディレクトリから、実際の pi（node_modules の 1.5.2）が
+ * 統合テスト（配置）: scripts/install.sh で配置したエージェントディレクトリから、実際の pi（node_modules の 1.10.0）が
  * `-e` なしで拡張を読み込み、コマンドを登録することを RPC（get_commands）で確かめる。
  *
  * ガード・計画・自律ループ・サブエージェント・完了の合図の通しの確認は harness-e2e-*.test.ts にある。

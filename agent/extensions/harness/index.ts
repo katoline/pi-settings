@@ -26,8 +26,8 @@ export default function harness(pi: ExtensionAPI): void {
   registerModels(pi, rt);
   registerSubagent(pi, rt);
   // `agent_before_settle` は登録順に動き、後のハンドラは前のハンドラが足したエントリと、それを作り直した投影を見る。
-  // 要約(compaction)を flow より先に登録して、要約の切り取り位置の判定に、flow の継続メッセージ
-  // (custom_message)を入れない(要約の対象を、ユーザーとアシスタントの会話だけにする)。
+  // 要約(compaction)を flow より先に登録して、その境界で足す継続メッセージを要約の対象・切り取り位置に入れない
+  // (前の境界で保存された custom メッセージは通常のターン先頭として扱う)。
   // flow の継続メッセージは、要約の後ろに足されるので失われない
   registerCompaction(pi, rt);
   registerFlow(pi, rt);

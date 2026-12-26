@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
+import { closeSync, existsSync, openSync, readFileSync, readSync } from "node:fs";
 import path from "node:path";
 import type {
   AgentBeforeSettleEventResult,
@@ -8,6 +8,7 @@ import type {
   SessionBoundaryDraft,
 } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
+import { isSecretPath } from "../guards/secrets.ts";
 import type { Runtime } from "../lib/runtime.ts";
 import { latestCustomEntry } from "../lib/state.ts";
 import { isFailed } from "../subagent/child.ts";
@@ -17,6 +18,7 @@ import { fsReader, parseNul, workingTreeFingerprint } from "./fingerprint.ts";
 import { completionMessage, continuationMessage, decideContinuation } from "./loop.ts";
 import {
   addDecision,
+  addItem,
   clonePlan,
   isActive,
   isAutonomous,
@@ -35,9 +37,9 @@ import {
 } from "./plan.ts";
 import { type PrDeps, registerPrTools } from "./pr-tools.ts";
 import { renderReport } from "./report.ts";
-import { buildRereviewNote, buildReviewTask, parseVerdict } from "./review.ts";
+import { buildRereviewNote, buildReviewTask, parseVerdict, reviewFeedback } from "./review.ts";
 import { ASK_USER, syncActiveTools } from "./tools.ts";
-import { isOnPath, resolveVerifyCommands, summarizeOutput } from "./verify.ts";
+import { commandInDir, isOnPath, resolveVerifyCommands, summarizeOutput } from "./verify.ts";
 
 const PLAN_ENTRY = "harness-plan";
 /** 計画の状態をモデルに渡すカスタムメッセージの種類（システムプロンプトには載せない） */
@@ -58,6 +60,37 @@ export interface FlowDeps {
   nixOnPath?: () => boolean;
   /** PR のツールの、CI を待つ間隔と上限 */
   pr?: PrDeps;
+}
+
+/**
+ * `harness_review` の差分の基準候補。`origin/HEAD` があればそれを先頭にし、その後ろに
+ * `defaultBranches` を順に `origin/<name>` → `<name>`（ローカル）で続ける（重複は除く）。
+ */
+export function reviewBaseCandidates(
+  originHead: string,
+  defaultBranches: readonly string[],
+): string[] {
+  const candidates: string[] = [];
+  const head = originHead.trim();
+  if (head) candidates.push(head);
+  for (const name of defaultBranches) {
+    for (const ref of [`origin/${name}`, name]) {
+      if (!candidates.includes(ref)) candidates.push(ref);
+    }
+  }
+  return candidates;
+}
+
+/**
+ * `harness_review` の既定の要件。`kind: change` のうち、進行中・完了の項目だけを渡す
+ * （未着手の項目と `kind: task` の検証・PR・マージの項目は対象にしない）。
+ */
+export function defaultReviewRequirements(plan: Plan | undefined): string {
+  if (!plan) return "";
+  return plan.items
+    .filter((i) => i.kind === "change" && (i.status === "in_progress" || i.status === "done"))
+    .map((i) => `- ${i.id}: ${i.title}\n  完了条件: ${i.acceptance}`)
+    .join("\n");
 }
 
 /**
@@ -108,6 +141,10 @@ export function registerFlow(pi: ExtensionAPI, rt: Runtime, deps: FlowDeps = {})
   function restore(ctx: ExtensionContext) {
     const saved = latestCustomEntry<Plan | null>(ctx.sessionManager.getBranch(), PLAN_ENTRY);
     rt.plan = saved?.version === 1 ? saved : undefined;
+    // 実行と一緒に戻すマージの依頼・拒否の記録が、再開・ツリーの移動で残らないようにする
+    rt.mergeRequested = false;
+    rt.mergeDeclined = false;
+    rt.lastReview = undefined;
     completionPrompted = false;
     syncTools();
     showStatus(ctx);
@@ -121,16 +158,31 @@ export function registerFlow(pi: ExtensionAPI, rt: Runtime, deps: FlowDeps = {})
     return r.code === 0 ? r.stdout.trim() : null;
   }
 
+  let fingerprintFailures = 0;
+  const unavailableFingerprint = () => {
+    fingerprintFailures++;
+    return `unavailable-${Date.now()}-${fingerprintFailures}`;
+  };
   /** 作業ツリーの指紋。git のリポジトリの外では、常に同じ値(変更の検出はできない) */
   async function fingerprint(ctx: ExtensionContext): Promise<string> {
-    const root = await gitRoot(ctx);
-    if (!root) return "no-repo";
+    const rootRes = await pi.exec("git", ["rev-parse", "--show-toplevel"], {
+      cwd: ctx.cwd,
+      timeout: 5000,
+    });
+    if (rootRes.code !== 0) {
+      // リポジトリの外は「変更を検出できない」と明示する同じ値にする。
+      // 時間切れなど、それ以外の失敗は毎回違う値にして、検証・レビューの記録と一致させない
+      if (/not a git repository/i.test(rootRes.stderr)) return "no-repo";
+      return unavailableFingerprint();
+    }
+    const root = rootRes.stdout.trim();
+    if (!root) return unavailableFingerprint();
     const r = await pi.exec(
       "git",
       ["ls-files", "--cached", "--others", "--exclude-standard", "-z"],
       { cwd: root, timeout: 15000 },
     );
-    if (r.code !== 0) return "no-repo";
+    if (r.code !== 0) return unavailableFingerprint();
     return workingTreeFingerprint({
       listFiles: async () => parseNul(r.stdout),
       read: fsReader(root),
@@ -145,15 +197,17 @@ export function registerFlow(pi: ExtensionAPI, rt: Runtime, deps: FlowDeps = {})
     name: ASK_USER,
     label: "ユーザーに質問",
     description:
-      "Plan の段階で、要件・完了条件・判断の基準・迷ったときの扱い・細かい仕様の選択を、ユーザーと確認する。選択肢のどれでもない場合は「その他（自由入力）」で文章を入力できる。計画が確定したあとは、このツールは使えない(質問せずに進める)。",
+      "Plan の段階で、要件・完了条件・判断の基準・迷ったときの扱い・細かい仕様の選択を、ユーザーと確認する。選択肢のどれでもない場合は「その他（自由入力）」で文章を入力できる。計画が確定して自律で進めている間はこのツールは使えない（一時停止中は使える）。確定後は質問せずに進める。",
     parameters: Type.Object({
       question: Type.String({ description: "質問(1 つの論点に絞る)" }),
       options: Type.Optional(
         Type.Array(Type.String(), {
-          description: "選択肢。末尾に「その他（自由入力）」を足す。なければ、自由な入力",
+          description:
+            "選択肢。「その他（自由入力）」はハーネスが自動で足すので、選択肢に含めない。省略すると自由入力",
         }),
       ),
     }),
+    executionMode: "sequential",
     async execute(_id, params, _signal, _onUpdate, ctx) {
       if (!ctx.hasUI)
         return text(
@@ -178,7 +232,7 @@ export function registerFlow(pi: ExtensionAPI, rt: Runtime, deps: FlowDeps = {})
     name: "plan_propose",
     label: "計画を提出",
     description:
-      "ファイルを変更する依頼で、要件と判断をユーザーと確認し終えたら、完了条件つきのチェックリストを提出する(質問への回答だけの依頼では使わない)。付随作業(検証、独立レビュー、記録や README、PR の作成 = harness_pr_create)も項目に入れる。マージ(harness_pr_merge)は、ユーザーが依頼に含めたときだけ項目に入れ、計画の最後に置く(着手時に in_progress にしてから harness_pr_merge を呼び、マージが済んだら、その結果を根拠に done にする)。ユーザーが確定すると、以後は、質問せずに完了まで進める。",
+      "ファイルを変更する依頼で、要件と判断をユーザーと確認し終えたら、完了条件つきのチェックリストを提出する(質問への回答だけの依頼では使わない)。付随作業(検証、独立レビュー、記録や README、PR の作成 = harness_pr_create)も項目に入れる。付随作業の項目は kind: task にする(change は検証の成功が完了に要る)。マージ(harness_pr_merge)は、ユーザーが依頼に含めたときだけ項目に入れ、計画の最後に置いて merge: true を付ける(着手時に in_progress にしてから harness_pr_merge を呼び、マージが済んだら、その結果を根拠に done にする)。ユーザーが確定すると、以後は、質問せずに完了まで進める。",
     parameters: Type.Object({
       goal: Type.String({ description: "目的(1〜2 文)" }),
       items: Type.Array(
@@ -191,16 +245,20 @@ export function registerFlow(pi: ExtensionAPI, rt: Runtime, deps: FlowDeps = {})
           kind: Type.Optional(
             Type.Union([Type.Literal("change"), Type.Literal("task")], {
               description:
-                "change: ファイルを変更する(検証が必要)/ task: 調査・記録など。既定は change",
+                "change: ファイルを変更する(検証が必要)/ task: 調査・記録・PR など(検証を要求しない)。既定は change",
             }),
           ),
           review: Type.Optional(
             Type.Boolean({ description: "挙動に関わる変更で、独立レビューが必要なら true" }),
           ),
+          merge: Type.Optional(
+            Type.Boolean({ description: "マージの項目なら true。計画の最後に置く" }),
+          ),
         }),
         { minItems: 1 },
       ),
     }),
+    executionMode: "sequential",
     async execute(_id, params, _signal, _onUpdate, ctx) {
       const proposed = proposePlan(params.goal, params.items, Date.now());
       if (!proposed.ok) return text(`計画を受け付けられません: ${proposed.error}`);
@@ -227,7 +285,8 @@ export function registerFlow(pi: ExtensionAPI, rt: Runtime, deps: FlowDeps = {})
         );
       completionPrompted = false;
       rt.planCompleted = false;
-      save({ ...proposed.value, confirmed: true }, ctx);
+      rt.lastReview = undefined;
+      save({ ...proposed.value, confirmed: true, startedAt: Date.now() }, ctx);
       return text(
         `計画が確定しました。以後は、ユーザーに質問せず、完了まで進めてください(ask_user は使えなくなりました)。\n\n${renderChecklist(proposed.value)}`,
       );
@@ -239,7 +298,7 @@ export function registerFlow(pi: ExtensionAPI, rt: Runtime, deps: FlowDeps = {})
     name: "plan_update",
     label: "計画の項目を更新",
     description:
-      "項目の状態を更新する。項目に着手するときは、先に in_progress にする(検証の失敗・レビューの却下は、進行中の項目の差し戻しに数える)。done は、根拠(evidence)が必要。変更を伴う項目は、最後の変更のあとに harness_verify が通っていること、レビューが必要な項目は harness_review が承認されていることが要る。ユーザーにしかできないこと(sudo、秘密情報の用意など)と、自分の変更と関係ない既存の失敗で検証が通らない項目は、deferred(理由つき)で保留にして、他の項目を進める。",
+      "項目の状態を更新する。項目に着手するときは、先に in_progress にする(検証の失敗・レビューの却下は、進行中の項目の差し戻しに数える)。done は、根拠(evidence)が必要。変更を伴う項目は、最後の変更のあとに harness_verify が通っていること、レビューが必要な項目は harness_review が承認されていることが要る。ユーザーにしかできないこと(sudo、秘密情報の用意など)、自分の変更と関係ない既存の失敗で検証が通らない項目、レビューが判定できない項目、cwd が git リポジトリの外で独立レビューできない項目は、deferred(理由つき)で保留にして、他の項目を進める。",
     parameters: Type.Object({
       id: Type.String(),
       status: Type.Union([
@@ -252,22 +311,76 @@ export function registerFlow(pi: ExtensionAPI, rt: Runtime, deps: FlowDeps = {})
       ),
       reason: Type.Optional(Type.String({ description: "deferred の理由" })),
     }),
+    executionMode: "sequential",
     async execute(_id, params, _signal, _onUpdate, ctx) {
+      const fp = await fingerprint(ctx);
       if (!rt.plan) return text("計画がありません。");
       let update: UpdateInput;
       if (params.status === "done") update = { status: "done", evidence: params.evidence ?? "" };
       else if (params.status === "deferred")
         update = { status: "deferred", reason: params.reason ?? "" };
       else update = { status: "in_progress" };
-      const result = updateItem(rt.plan, params.id, update, {
-        fingerprint: await fingerprint(ctx),
-      });
+      const result = updateItem(rt.plan, params.id, update, { fingerprint: fp });
       if (!result.ok) return text(`更新できません: ${result.error}`);
       save(result.value, ctx);
+      // 完了後に保留の項目を開き直したら、完了の促しと完了の合図の条件を戻す
+      if (params.status === "in_progress" && !isComplete(result.value)) {
+        completionPrompted = false;
+        rt.planCompleted = false;
+      }
       const tail = isComplete(result.value)
         ? "\n\nすべての項目が済みました。plan_report を呼んで、完了報告を出してください。"
         : "";
       return text(`更新しました。\n\n${renderChecklist(result.value)}${tail}`);
+    },
+  });
+
+  pi.registerTool({
+    name: "plan_add_item",
+    label: "計画に項目を追加",
+    description:
+      "確定した計画に、あとから見つけた作業の項目を足す。計画全体は置き換えない。マージの項目があるときは、その直前に足す。",
+    parameters: Type.Object({
+      id: Type.String({ description: "短い識別子(既存の項目と重複させない)" }),
+      title: Type.String(),
+      acceptance: Type.String({
+        description: "完了条件。確認できる形で(コマンド、ファイル、挙動)",
+      }),
+      kind: Type.Optional(
+        Type.Union([Type.Literal("change"), Type.Literal("task")], {
+          description:
+            "change: ファイルを変更する(検証が必要)/ task: 調査・記録・PR など(検証を要求しない)。既定は change",
+        }),
+      ),
+      review: Type.Optional(
+        Type.Boolean({ description: "挙動に関わる変更で、独立レビューが必要なら true" }),
+      ),
+      merge: Type.Optional(
+        Type.Boolean({
+          description: "マージの項目なら true。計画の最後に置く（既存のマージ項目があれば拒否）",
+        }),
+      ),
+    }),
+    executionMode: "sequential",
+    async execute(_id, params, _signal, _onUpdate, ctx) {
+      if (!rt.plan) return text("計画がありません。");
+      const wasComplete = isComplete(rt.plan);
+      const result = addItem(rt.plan, params);
+      if (!result.ok) return text(`追加できません: ${result.error}`);
+      const next = wasComplete
+        ? {
+            ...result.value,
+            startedAt: Date.now(),
+            continuations: 0,
+            noProgress: 0,
+            progressKey: "",
+          }
+        : result.value;
+      save(next, ctx);
+      // 完了後に項目を足したら、完了の促しと完了の合図の条件を戻す
+      completionPrompted = false;
+      rt.planCompleted = false;
+      return text(`項目を追加しました。\n\n${renderChecklist(next)}`);
     },
   });
 
@@ -277,6 +390,7 @@ export function registerFlow(pi: ExtensionAPI, rt: Runtime, deps: FlowDeps = {})
     description:
       "計画で決めていない判断を、計画の方針に沿う妥当な既定で進めたときに、その内容を記録する(完了報告の「自分で判断したこと」に載る)。",
     parameters: Type.Object({ note: Type.String() }),
+    executionMode: "sequential",
     async execute(_id, params, _signal, _onUpdate, ctx) {
       if (!rt.plan) return text("計画がありません。");
       save(addDecision(rt.plan, params.note), ctx);
@@ -300,6 +414,7 @@ export function registerFlow(pi: ExtensionAPI, rt: Runtime, deps: FlowDeps = {})
     description:
       "すべての項目が済んだら、固定の形の完了報告を作る。その出力を、そのまま最終の報告として書く。",
     parameters: Type.Object({}),
+    executionMode: "sequential",
     async execute(_id, _params, _signal, _onUpdate, ctx) {
       if (!rt.plan) return text("計画がありません。");
       if (!isComplete(rt.plan)) {
@@ -320,8 +435,9 @@ export function registerFlow(pi: ExtensionAPI, rt: Runtime, deps: FlowDeps = {})
     name: "harness_verify",
     label: "検証",
     description:
-      "プロジェクトの検証コマンド(lint・型チェック・テスト・ビルド)を実行する。変更のあとに必ず実行する。コマンドは、.harness/verify.json、package.json の check、lint・typecheck・test・build の順に決まる(verify.json が無く、git で追跡済みの flake.nix があり nix が使えるときは、package.json のコマンドを nix develop -c で実行する)。見つからなければ「未検証」として記録される。テストの skip・削除や、ルールの無効化で通すことは禁止。",
+      "プロジェクトの検証コマンド(lint・型チェック・テスト・ビルド)を実行する。変更のあとに必ず実行する。コマンドは、.harness/verify.json、package.json の check、lint・typecheck・type-check・test・build の順に決まる(verify.json が無く、git で追跡済みの flake.nix があり nix が使えるときは、package.json のコマンドを nix develop -c で実行する)。見つからなければ「未検証」として記録される。テストの skip・削除や、ルールの無効化で通すことは禁止。",
     parameters: Type.Object({}),
+    executionMode: "sequential",
     async execute(_id, _params, signal, _onUpdate, ctx: ExtensionToolContext) {
       const repoRoot = await gitRoot(ctx);
       const root = repoRoot ?? ctx.cwd;
@@ -347,8 +463,8 @@ export function registerFlow(pi: ExtensionAPI, rt: Runtime, deps: FlowDeps = {})
         },
         { nixOnPath: nixOnPath(), flakeTracked },
       );
-      const fp = await fingerprint(ctx);
       if (commands.length === 0) {
+        const fp = await fingerprint(ctx);
         if (rt.plan) {
           save(
             recordVerification(rt.plan, {
@@ -360,9 +476,12 @@ export function registerFlow(pi: ExtensionAPI, rt: Runtime, deps: FlowDeps = {})
             }),
             ctx,
           );
+          return text(
+            "検証コマンドが見つかりません。**未検証**として記録しました(完了報告に「未検証」と書かれます)。.harness/verify.json に commands を書くと、検証できます。",
+          );
         }
         return text(
-          "検証コマンドが見つかりません。**未検証**として記録しました(完了報告に「未検証」と書かれます)。.harness/verify.json に commands を書くと、検証できます。",
+          "検証コマンドが見つかりません。計画がないため記録しませんでした。.harness/verify.json に commands を書くと、検証できます。",
         );
       }
       const lines: string[] = [];
@@ -371,13 +490,13 @@ export function registerFlow(pi: ExtensionAPI, rt: Runtime, deps: FlowDeps = {})
         if (signal?.aborted) break;
         const outcome = await ctx.executeTool(
           "bash",
-          { command, timeout: 600 },
+          { command: commandInDir(command, ctx.cwd, root), timeout: 600 },
           signal ? { signal } : undefined,
         );
         const ok = !outcome.isError;
         allOk &&= ok;
         lines.push(
-          `${ok ? "成功" : "失敗"}: ${command}${ok ? "" : `\n${summarizeOutput(outcomeText(outcome))}`}`,
+          `${ok ? "成功" : "失敗"}: ${command}${ok ? "" : `\n${summarizeOutput(outcomeText(outcome), 4000)}`}`,
         );
       }
       // 中断は、成功にも差し戻しにもしない(失敗として記録するだけ)
@@ -386,6 +505,8 @@ export function registerFlow(pi: ExtensionAPI, rt: Runtime, deps: FlowDeps = {})
       const summary = lines.join("\n");
       let message = `${aborted ? "検証は中断されました(成功とは扱いません。差し戻しには数えません)" : allOk ? "検証に成功しました" : "検証に失敗しました。直して、やり直してください"}\n\n${summary}`;
       if (rt.plan) {
+        // 検証コマンドが作ったファイルも含めて、コマンド実行後の指紋を記録する
+        const fp = await fingerprint(ctx);
         let plan = recordVerification(rt.plan, {
           command: commands.join(" && "),
           ok: allOk,
@@ -411,9 +532,13 @@ export function registerFlow(pi: ExtensionAPI, rt: Runtime, deps: FlowDeps = {})
   });
 
   // ---- Check: 独立レビュー ----
-  async function diffAgainstBase(
-    ctx: ExtensionContext,
-  ): Promise<{ baseRef: string; stat: string; diff: string } | null> {
+  async function diffAgainstBase(ctx: ExtensionContext): Promise<{
+    baseRef: string;
+    stat: string;
+    diff: string;
+    untrackedFiles: string[];
+    omittedFiles: { path: string; reason: string }[];
+  } | null> {
     const root = await gitRoot(ctx);
     if (!root) return null;
     const run = async (args: string[]) => {
@@ -424,28 +549,114 @@ export function registerFlow(pi: ExtensionAPI, rt: Runtime, deps: FlowDeps = {})
       });
       return r.code === 0 ? r.stdout : "";
     };
+    const hasHead = (await run(["rev-parse", "--verify", "HEAD"])).trim() !== "";
     const originHead = (await run(["symbolic-ref", "--short", "refs/remotes/origin/HEAD"])).trim();
-    const defaultRef = originHead || "origin/main";
-    const mergeBase = (await run(["merge-base", "HEAD", defaultRef])).trim();
-    const baseRef = mergeBase || "HEAD";
-    const stat = await run(["diff", "--stat", baseRef]);
-    let diff = await run(["diff", baseRef]);
-    const untracked = parseNul(await run(["ls-files", "--others", "--exclude-standard", "-z"]));
-    for (const file of untracked.slice(0, 50)) {
+    let baseName: string | undefined;
+    let mergeBase = "";
+    if (hasHead) {
+      for (const candidate of reviewBaseCandidates(originHead, rt.config.defaultBranches)) {
+        const mb = (await run(["merge-base", "HEAD", candidate])).trim();
+        if (mb) {
+          baseName = candidate;
+          mergeBase = mb;
+          break;
+        }
+      }
+    }
+    const omittedFiles: { path: string; reason: string }[] = [];
+    const statLines: string[] = [];
+    let diff = "";
+    const addNewFile = (file: string, label: string): void => {
+      // 秘密ファイルは本文を読まず、外部モデルに中身を送らない
+      if (isSecretPath(file)) {
+        diff += `\n+++ ${label}（秘密情報のため本文は省略）: ${file}\n`;
+        omittedFiles.push({ path: file, reason: "秘密情報のため本文は省略" });
+        return;
+      }
       try {
-        const body = readFileSync(path.join(root, file), "utf8").slice(0, 20000);
-        diff += `\n+++ 新規ファイル: ${file}\n${body
+        // 新規ファイルは先頭 20KB バイトだけを読み、全体をメモリに読まない
+        const fd = openSync(path.join(root, file), "r");
+        let buf: Buffer;
+        try {
+          const chunk = Buffer.alloc(20000);
+          const n = readSync(fd, chunk, 0, chunk.length, 0);
+          buf = chunk.subarray(0, n);
+        } finally {
+          closeSync(fd);
+        }
+        // NUL を含むバイナリは、引数に載せると spawn が失敗するので本文を載せない
+        if (buf.includes(0)) {
+          diff += `\n+++ ${label}（バイナリ）: ${file}\n`;
+          omittedFiles.push({ path: file, reason: "バイナリのため本文は省略" });
+          return;
+        }
+        const body = buf.toString("utf8").slice(0, 20000);
+        diff += `\n+++ ${label}: ${file}\n${body
           .split("\n")
           .map((l) => `+${l}`)
           .join("\n")}\n`;
+        statLines.push(` ${file} | 新規ファイル`);
       } catch {
-        // 読めないファイルは省く
+        omittedFiles.push({ path: file, reason: "読み込めないため本文は省略" });
       }
+    };
+    if (!hasHead) {
+      // 最初のコミットが無いリポジトリでは、ステージ済みのファイルも新規ファイルとして含める
+      const staged = parseNul(await run(["ls-files", "--cached", "-z"]));
+      const others = parseNul(await run(["ls-files", "--others", "--exclude-standard", "-z"]));
+      const newFiles = [...new Set([...staged, ...others])];
+      for (const [index, file] of newFiles.entries()) {
+        if (index >= 50) {
+          omittedFiles.push({
+            path: file,
+            reason: "新規ファイルの上限（50 件）を超えたため本文は省略",
+          });
+          continue;
+        }
+        addNewFile(file, "ステージ済み");
+      }
+      return {
+        baseRef: "初期状態（コミットなし）",
+        stat: statLines.join("\n"),
+        diff,
+        untrackedFiles: newFiles,
+        omittedFiles,
+      };
     }
+    const baseRef = mergeBase || "HEAD";
+    // 追跡済み（ステージ済みを含む）の秘密ファイルは、本文を reviewer に送らない。
+    // 名前だけは「本文を省略したファイル」で伝える
+    const trackedChanged = parseNul(
+      await run(["diff", "--name-only", "--no-renames", "-z", baseRef]),
+    );
+    const secretTracked = trackedChanged.filter((file) => isSecretPath(file));
+    for (const file of secretTracked) {
+      omittedFiles.push({ path: file, reason: "秘密ファイルのため本文は省略" });
+    }
+    // pathspec の除外は `-- .` と併用する（`:(exclude,literal)<path>`）
+    const excludeArgs = secretTracked.length
+      ? ["--", ".", ...secretTracked.map((file) => `:(exclude,literal)${file}`)]
+      : [];
+    let stat = await run(["diff", "--stat", baseRef, ...excludeArgs]);
+    diff = await run(["diff", baseRef, ...excludeArgs]);
+    const untracked = parseNul(await run(["ls-files", "--others", "--exclude-standard", "-z"]));
+    for (const [index, file] of untracked.entries()) {
+      if (index >= 50) {
+        omittedFiles.push({
+          path: file,
+          reason: "未追跡ファイルの上限（50 件）を超えたため本文は省略",
+        });
+        continue;
+      }
+      addNewFile(file, "新規ファイル");
+    }
+    if (statLines.length > 0) stat += `${stat ? "\n" : ""}${statLines.join("\n")}`;
     return {
-      baseRef: mergeBase ? `${defaultRef}(merge-base ${mergeBase.slice(0, 8)})` : "HEAD",
+      baseRef: mergeBase && baseName ? `${baseName}(merge-base ${mergeBase.slice(0, 8)})` : "HEAD",
       stat,
       diff,
+      untrackedFiles: untracked,
+      omittedFiles,
     };
   }
 
@@ -453,35 +664,50 @@ export function registerFlow(pi: ExtensionAPI, rt: Runtime, deps: FlowDeps = {})
     name: "harness_review",
     label: "独立レビュー",
     description:
-      "挙動に関わる変更を、新しいコンテキストの読み取り専用のレビュー担当(reviewer)に、差分と要件だけを渡してレビューさせる(ドキュメントのみ・数行の自明な修正は不要)。最終行のマーカーで判定し、マーカーがない・エラーは承認にならない。採否は、メインエージェントが判断する。再レビューは、直した差分だけを対象にする。",
+      "挙動に関わる変更を、新しいコンテキストの読み取り専用のレビュー担当(reviewer)に、差分と要件だけを渡してレビューさせる(ドキュメントのみ・数行の自明な修正は不要)。最終行のマーカーで判定し、マーカーがない・エラーは承認にならない。採否は、メインエージェントが判断する。再レビューは、現在の差分全体と前回の指摘・対応をもとに確認する。",
     parameters: Type.Object({
       requirements: Type.Optional(
-        Type.String({ description: "要件。省略すると、計画の完了条件を使う" }),
+        Type.String({
+          description: "要件。省略すると、進行中・完了の kind: change の項目の完了条件を使う",
+        }),
+      ),
+      notes: Type.Optional(
+        Type.String({
+          description:
+            "前回の指摘への対応（直した内容や、直さない理由）。前回が却下のときの再レビューで reviewer に渡す",
+        }),
       ),
     }),
+    executionMode: "sequential",
     async execute(_id, params, signal, onUpdate, ctx) {
       const material = await diffAgainstBase(ctx);
-      if (!material) return text("git のリポジトリの外では、差分を作れません。");
-      if (!material.diff.trim()) return text("差分がありません。レビューの対象がありません。");
-      const requirements =
-        params.requirements?.trim() ||
-        (rt.plan
-          ? rt.plan.items
-              .map((i) => `- ${i.id}: ${i.title}\n  完了条件: ${i.acceptance}`)
-              .join("\n")
-          : "");
+      if (!material)
+        return text(
+          "git のリポジトリの外では、差分を作れません。cwd が git リポジトリの外で独立レビューが必要な項目は、review: true を付けずに進め、必要なら plan_update の deferred（理由: cwd が git リポジトリの外で独立レビューできない）にしてください。",
+        );
+      if (!material.diff.trim() && material.omittedFiles.length === 0)
+        return text("差分がありません。レビューの対象がありません。");
+      const requirements = params.requirements?.trim() || defaultReviewRequirements(rt.plan);
       if (!requirements)
-        return text("要件がありません。requirements を渡すか、計画を確定してください。");
+        return text(
+          rt.plan
+            ? "レビュー対象の要件がありません。項目を in_progress にするか、requirements を渡してください。"
+            : "レビュー対象の要件がありません。requirements を渡してください。",
+        );
       // 前回の判定は、判定なし(undetermined)を飛ばした直近の「判定あり」のレビューで決める
-      const previous = rt.plan?.reviews.findLast((r) => !r.undetermined);
+      const previous = rt.plan ? rt.plan.reviews.findLast((r) => !r.undetermined) : rt.lastReview;
       let task = buildReviewTask({
         requirements,
         baseRef: material.baseRef,
         diffStat: material.stat,
         diff: material.diff,
+        untrackedFiles: material.untrackedFiles,
+        omittedFiles: material.omittedFiles,
       });
       // 前回(判定あり)が却下のときだけ、前回の指摘を渡す
-      if (previous && !previous.approved) task += buildRereviewNote(previous.summary);
+      if (previous && !previous.approved) {
+        task += buildRereviewNote(previous.feedback ?? previous.summary, params.notes);
+      }
       const fp = await fingerprint(ctx);
       // subagent ツールと同じ仕組みで reviewer を起動する。件数と費用は rt に積まれ、結果の details
       // (children)に子の結果を残すので、再開時は subagentTotals が数え直す。子の使用量は
@@ -500,14 +726,33 @@ export function registerFlow(pi: ExtensionAPI, rt: Runtime, deps: FlowDeps = {})
       const output = child?.output ?? "";
       const verdict = !child || isFailed(child) || signal?.aborted ? "none" : parseVerdict(output);
       const approved = verdict === "approved";
-      let message = `${approved ? "レビューは承認されました。" : verdict === "disapproved" ? "レビューで指摘がありました。採否を判断し、直す指摘は直して、再レビューを受けてください(直さない指摘は、理由を添えて「対象外」として記録します)。" : "レビューの判定を得られませんでした(最終行のマーカーなし、エラー、中断、または時間切れ)。承認とは扱いません。差し戻しには数えません。"}\n\n${run.text}`;
+      let priorUndetermined = 0;
+      for (let i = (rt.plan?.reviews.length ?? 0) - 1; i >= 0; i--) {
+        if (!rt.plan?.reviews[i]?.undetermined) break;
+        priorUndetermined++;
+      }
+      const undeterminedRun = verdict === "none" ? priorUndetermined + 1 : 0;
+      let message = `${
+        approved
+          ? "レビューは承認されました。"
+          : verdict === "disapproved"
+            ? "レビューで指摘がありました。採否を判断し、直す指摘は直して再レビューを受けてください。直さない指摘は、harness_review の notes に対象外の理由を書いて、再レビューを受けてください。"
+            : `レビューの判定を得られませんでした(最終行のマーカーなし、エラー、中断、または時間切れ)。承認とは扱いません。差し戻しには数えません。${
+                undeterminedRun >= 2
+                  ? `判定なしが ${undeterminedRun} 回続いています。原因を報告してから、その項目を plan_update の deferred(理由: レビューを判定できない)にして、残りの項目を進めてください。`
+                  : "判定なしが 2 回続く場合は、原因を報告してから、その項目を plan_update の deferred(理由: レビューを判定できない)にして、残りの項目を進めてください。"
+              }`
+      }\n\n${run.text}`;
+      const reviewRecord = {
+        approved,
+        ...(verdict === "none" ? { undetermined: true } : {}),
+        fingerprint: fp,
+        summary: summarizeOutput(output, 500),
+        ...(verdict === "disapproved" ? { feedback: reviewFeedback(output) } : {}),
+      };
+      if (!rt.plan && verdict !== "none") rt.lastReview = reviewRecord;
       if (rt.plan) {
-        let plan = recordReview(rt.plan, {
-          approved,
-          ...(verdict === "none" ? { undetermined: true } : {}),
-          fingerprint: fp,
-          summary: summarizeOutput(output, 500),
-        });
+        let plan = recordReview(rt.plan, reviewRecord);
         // 差し戻しに数えるのは、却下(`<disapproved/>`)だけ
         if (verdict === "disapproved") {
           const rework = recordRework(plan, "レビューの差し戻し", limits);
@@ -544,6 +789,8 @@ export function registerFlow(pi: ExtensionAPI, rt: Runtime, deps: FlowDeps = {})
     const plan = rt.plan;
     // エラーで終わった実行は、続けない。未完了の計画は一時停止にして、知らせる
     if (event.outcome === "error") {
+      // 完了済みで未報告なら、次の実行でもう一度だけ完了報告を促せるようにする
+      if (plan?.confirmed && isComplete(plan) && !plan.reported) completionPrompted = false;
       if (isAutonomous(plan)) {
         save(pausePlan(plan, "エラーで終了"), ctx);
         ctx.ui.notify(
@@ -586,12 +833,17 @@ export function registerFlow(pi: ExtensionAPI, rt: Runtime, deps: FlowDeps = {})
   // 中断(Esc)では継続しない。一時停止にして、再開できるようにする
   pi.on("agent_settled", async (event, ctx) => {
     const plan = rt.plan;
-    if (event.aborted && plan?.confirmed && !isComplete(plan) && !plan.paused) {
-      save(pausePlan(plan, "中断(Esc)"), ctx);
-      ctx.ui.notify(
-        "中断したため、自律ループを一時停止しました。/plan resume で再開できます。",
-        "info",
-      );
+    if (event.aborted && plan?.confirmed) {
+      if (isComplete(plan) && !plan.reported) {
+        // 完了報告の促しの途中で中断されたときは、次の実行でもう一度促せるようにする
+        completionPrompted = false;
+      } else if (!isComplete(plan) && !plan.paused) {
+        save(pausePlan(plan, "中断(Esc)"), ctx);
+        ctx.ui.notify(
+          "中断したため、自律ループを一時停止しました。/plan resume で再開できます。",
+          "info",
+        );
+      }
     }
   });
 
@@ -603,6 +855,7 @@ export function registerFlow(pi: ExtensionAPI, rt: Runtime, deps: FlowDeps = {})
   // 表示しないカスタムメッセージとして、会話の末尾に足す。ユーザーの依頼で始まる実行だけに渡す
   // (`/plan resume` の開始メッセージと、ループの継続メッセージには、状態が入っている)
   pi.on("before_agent_start", async (event) => {
+    if (event.messageType === "user") rt.lastReview = undefined;
     const plan = rt.plan;
     if (event.messageType !== "user" || !isActive(plan)) return undefined;
     return {
@@ -649,12 +902,17 @@ export function registerFlow(pi: ExtensionAPI, rt: Runtime, deps: FlowDeps = {})
         return;
       }
       if (sub === "stop") {
+        if (isComplete(plan)) {
+          ctx.ui.notify("計画は、すべて済んでいます。", "info");
+          return;
+        }
         save(pausePlan(plan, "ユーザーが止めました"), ctx);
         ctx.ui.notify("自律ループを止めました。/plan resume で再開できます。", "info");
         return;
       }
       if (sub === "clear") {
         // 破棄を保存する(再開・ツリーの移動でも戻らない)。ask_user を戻し、状態の差し込みもやめる
+        rt.lastReview = undefined;
         completionPrompted = false;
         save(undefined, ctx);
         ctx.ui.notify("計画を破棄しました。", "info");

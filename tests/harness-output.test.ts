@@ -66,6 +66,10 @@ test("ツール呼び出しがあるメッセージ、エラー、中断、toolU
   assert.equal(withDoneMarker({ role: "user", content: [text("x")] }), null);
 });
 
+test("出力上限で切れたメッセージ（stopReason が length）には付けない", () => {
+  assert.equal(withDoneMarker(assistant([text("x")], "length")), null);
+});
+
 test("先頭のテキストのブロックだけを書き換え、ほかは保つ", () => {
   const content = blocks(
     withDoneMarker(assistant([text("前"), { type: "thinking", thinking: "t" }, text("後")])),
@@ -138,6 +142,15 @@ test("前の依頼で編集し、新しい依頼で commit・push・PR 作成だ
   await h.tool("bash", { command: "git push" });
   await h.tool("harness_pr_create", { title: "x" });
   assert.ok(finalText(await h.end(msg())).startsWith(DONE_MARKER));
+});
+
+test("bash の引数に git commit・git push の文字列があるだけのコマンドでは付かない", async () => {
+  for (const command of ['rg "git commit" docs', "echo git commit", 'echo "git push"']) {
+    const h = setup();
+    await h.start();
+    await h.tool("bash", { command });
+    assert.equal(await h.end(msg("答え")), undefined, command);
+  }
 });
 
 test("質問への回答だけ・読むだけ・失敗した操作では付かない", async () => {
@@ -270,8 +283,8 @@ test("確定した計画に未着手・進行中の項目がある間は、変�
     await h.tool("write");
     assert.equal(await h.end(msg("着手しました")), undefined, statuses.join());
   }
-  // 項目が済めば付く。未確定の計画は、判定に影響しない
-  const h = setup(false, { plan: plan(["done", "done"]) });
+  // 項目が済んで報告済みなら付く。未確定の計画は、判定に影響しない
+  const h = setup(false, { plan: { ...plan(["done", "done"]), reported: true } });
   await h.start();
   await h.tool("write");
   assert.ok(finalText(await h.end(msg())).startsWith(DONE_MARKER));
@@ -279,6 +292,26 @@ test("確定した計画に未着手・進行中の項目がある間は、変�
   await unconfirmed.start();
   await unconfirmed.tool("write");
   assert.ok(finalText(await unconfirmed.end(msg())).startsWith(DONE_MARKER));
+});
+
+test("完了済みでも未報告の計画では合図を付けず、報告済み・plan_report のあとは付く", async () => {
+  // 未報告（reported なし）で完了済み: write の成功があっても付かない
+  const unreported = setup(false, { plan: plan(["done"]) });
+  await unreported.start();
+  await unreported.tool("write");
+  assert.equal(await unreported.end(msg()), undefined);
+
+  // reported: true が保存済みなら付く
+  const reported = setup(false, { plan: { ...plan(["done"]), reported: true } });
+  await reported.start();
+  await reported.tool("write");
+  assert.ok(finalText(await reported.end(msg())).startsWith(DONE_MARKER));
+
+  // その依頼で plan_report を呼んだ（planCompleted）なら、成果物が無くても付く
+  const completedNow = setup(false, { plan: plan(["done"]) });
+  await completedNow.start();
+  completedNow.rt.planCompleted = true;
+  assert.ok(finalText(await completedNow.end(msg())).startsWith(DONE_MARKER));
 });
 
 test("計画の完了でも、サブエージェントには付かない。完了報告のない・失敗した計画でも成果物がなければ付かない", async () => {

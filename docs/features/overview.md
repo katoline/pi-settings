@@ -8,7 +8,7 @@ pi を起動してからプロンプトを処理し終えるまで、今の設�
 
 - コード：`agent/extensions/harness/index.ts`（登録の入口）、各サブディレクトリの `register.ts`（`pi.on(...)` のイベント）
 - 仕様：[harness-instructions.md](harness-instructions.md)・[harness-guards.md](harness-guards.md)・[harness-flow.md](harness-flow.md)・[harness-pr.md](harness-pr.md)・[harness-models-subagents.md](harness-models-subagents.md)・[harness-compaction.md](harness-compaction.md)・[usage.md](usage.md)
-- 図は 2026-12-08 時点のコードに合わせている。機能を変えたら、ここの図も合わせて直す
+- 図は 2026-12-26 時点のコードに合わせている。機能を変えたら、ここの図も合わせて直す
 
 ## 1. 全体の構成（起動時に読み込まれるもの）
 
@@ -34,8 +34,8 @@ flowchart LR
   H --> U["usage<br/>フッターの利用状況"]
   H --> M["models<br/>/models・/effort・/subagent-model"]
   H --> SA["subagent<br/>subagent ツール"]
+  H --> CP["compaction<br/>日本語の要約・autoCompactPercent(既定 50%)で自動要約"]
   H --> F["flow<br/>計画・自律ループ・検証・レビュー・PR"]
-  H --> CP["compaction<br/>日本語の要約"]
   SA -. "役割の定義を読む" .-> A
 ```
 
@@ -73,7 +73,7 @@ sequenceDiagram
   Pi->>H: message_end
   Note over H: output: 条件を満たせば、最終応答の先頭に「作業完了」の合図を置く
   Pi->>H: agent_before_settle
-  Note over H: flow: 計画が未完了なら続けさせる<br/>（隠しメッセージ harness-continue で次の項目を促す）
+  Note over H: compaction: 使用率が autoCompactPercent（既定 50%）以上なら会話を要約する<br/>（実行が完了で終わったときだけ）<br/>flow: 計画が未完了なら続けさせる<br/>（隠しメッセージ harness-continue で次の項目を促す）
   Pi->>H: agent_settled
   Note over H: マージの依頼を戻す。Esc で止めたなら計画を一時停止にする
 ```
@@ -87,8 +87,9 @@ flowchart TD
   K -- はい --> P1["Plan: ask_user で要件を確かめる"]
   P1 --> P2["plan_propose → ダイアログで 確定・修正・中止"]
   P2 -- 確定 --> AUTO["自律モード<br/>ask_user はツール一覧から外れる"]
-  AUTO --> D["Do: plan_update で in_progress<br/>実装は worker、調査は scout に任せる"]
-  D --> C1["Check: harness_verify<br/>verify.json → check → lint・test などを nix develop -c で"]
+  AUTO --> D["Do: plan_update で in_progress<br/>実装は worker、調査は scout に任せる<br/>追加作業は plan_add_item で項目に足す<br/>PR の作成・マージも計画の項目として進める"]
+  D --> KIND{"項目の種類"}
+  KIND -- "change（ファイルの変更）" --> C1["Check: harness_verify<br/>verify.json（そのまま実行）→ check → lint・test など（条件を満たせば nix develop -c）"]
   C1 -- 失敗 --> ACT["Act: 直す（差し戻しに数える）"]
   ACT --> D
   C1 -- 成功 --> C2{"挙動に関わる変更?"}
@@ -96,13 +97,14 @@ flowchart TD
   R -- 却下 --> ACT
   R -- 承認 --> DONE["plan_update で done（根拠つき）"]
   C2 -- いいえ --> DONE
+  KIND -- "task: 調査・記録など" --> DONE
+  KIND -- "task: PR の作成" --> PR["commit → harness_pr_create"] --> DONE
+  KIND -- "task: マージ（merge: true）" --> MG{"入力に「マージ」がある?"}
+  MG -- はい --> MRG["harness_pr_merge<br/>CI を待つ → ゲート → 確認ダイアログ"] --> DONE
+  MG -- いいえ --> DEFER["plan_update で deferred"] --> NEXT
   DONE --> NEXT{"未完了の項目がある?"}
   NEXT -- はい --> D
-  NEXT -- いいえ --> PR["commit → harness_pr_create"]
-  PR --> MG{"入力に「マージ」がある?"}
-  MG -- はい --> MRG["harness_pr_merge<br/>CI を待つ → ゲート → 確認ダイアログ"]
-  MG -- いいえ --> REP["plan_report → 完了報告と完了の合図"]
-  MRG --> REP
+  NEXT -- いいえ --> REP["plan_report → 完了報告と完了の合図"]
 ```
 
 自律ループが止まる条件（`agent_before_settle` で判定する。止めた計画は `/plan resume` で再開できる）：
@@ -161,7 +163,7 @@ flowchart TD
 
 | 部品 | イベント・コマンド | 動き |
 | --- | --- | --- |
-| 要約 | `session_before_compact` | 標準の要約を日本語の要約に置き換える。必ず残す 5 項目（変更ファイル・検証・PR・サブエージェント・決定事項）を指定し、末尾にハーネスの記録とファイルの一覧をモデルを通さずに付ける |
+| 要約 | `session_before_compact`・`agent_before_settle`（使用率が `autoCompactPercent`（既定 50%）以上） | 標準の要約を日本語の要約に置き換える。必ず残す 5 項目（変更ファイル・検証・PR・サブエージェント・決定事項）を指定し、末尾にハーネスの記録とファイルの一覧をモデルを通さずに付ける。実行の区切り（`agent_before_settle`）でも、使用率が `autoCompactPercent`（既定 50%）以上なら自動で要約する（実行が完了で終わったときだけ。失敗時は警告して会話を壊さない） |
 | 利用状況 | `turn_end` など・`/usage` | Codex・OpenCode Go の使用率（60 秒ごと）と、このセッションの Anthropic の額を出す |
 | モデル | `/models`・`/effort`・`/subagent-model` | メインとサブエージェントのモデル・エフォートを選ぶ |
 | 計画 | `/plan`（`resume`・`stop`・`clear`） | 計画の状況を見る・再開・一時停止・破棄 |

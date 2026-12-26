@@ -14,10 +14,12 @@ import {
   parseVerdict,
 } from "../agent/extensions/harness/flow/review.ts";
 import {
+  commandInDir,
   detectPackageManager,
   detectVerifyCommands,
   isOnPath,
   resolveVerifyCommands,
+  shellQuote,
   summarizeOutput,
   useDevShell,
 } from "../agent/extensions/harness/flow/verify.ts";
@@ -73,6 +75,17 @@ test("PATH に実行ファイルがあるかの判定", () => {
   assert.equal(isOnPath("nix", "", exists), false);
 });
 
+test("commandInDir: ディレクトリが違えば cd してから実行し、シングルクォートを含むパスもクォートする", () => {
+  assert.equal(commandInDir("npm run check", "/repo", "/repo"), "npm run check");
+  assert.equal(commandInDir("npm run check", "/repo/sub", "/repo"), "cd '/repo' && npm run check");
+  assert.equal(
+    commandInDir("npm test", "/repo/sub", "/repo/it's"),
+    "cd '/repo/it'\\''s' && npm test",
+  );
+  assert.equal(shellQuote(""), "''");
+  assert.equal(shellQuote("/a b"), "'/a b'");
+});
+
 test("検証コマンド: check スクリプトがあれば、それだけ", () => {
   assert.deepEqual(
     detectVerifyCommands(files({ "package.json": '{"scripts":{"check":"x","test":"y"}}' })),
@@ -80,11 +93,21 @@ test("検証コマンド: check スクリプトがあれば、それだけ", () 
   );
 });
 
-test("検証コマンド: lint・typecheck・test・build を、あるものだけ、この順に", () => {
+test("検証コマンド: lint・typecheck・type-check・test・build を、あるものだけ、この順に", () => {
   const cmds = detectVerifyCommands(
     files({ "package.json": '{"scripts":{"build":"b","test":"t","lint":"l","dev":"d"}}' }),
   );
   assert.deepEqual(cmds, ["npm run lint", "npm test", "npm run build"]);
+  assert.deepEqual(
+    detectVerifyCommands(files({ "package.json": '{"scripts":{"type-check":"t"}}' })),
+    ["npm run type-check"],
+  );
+  assert.deepEqual(
+    detectVerifyCommands(
+      files({ "package.json": '{"scripts":{"type-check":"a","typecheck":"b"}}' }),
+    ),
+    ["npm run typecheck", "npm run type-check"],
+  );
 });
 
 test("検証コマンド: ロックファイルでパッケージマネージャを決める", () => {
@@ -146,7 +169,9 @@ test("レビューの判定: マーカーがない・エラーは承認しない
   assert.equal(parseVerdict("src/a.ts:3 バグ\n<disapproved/>"), "disapproved");
   assert.equal(parseVerdict("問題なし(マーカーなし)"), "none");
   assert.equal(parseVerdict(""), "none");
-  assert.equal(parseVerdict("<approved/> しかし <disapproved/>"), "disapproved");
+  // マーカーだけの行でなければ判定しない（文中のマーカーは見ない）
+  assert.equal(parseVerdict("<approved/> しかし <disapproved/>"), "none");
+  assert.equal(parseVerdict("現状では <approved/> とは言えません"), "none");
   assert.equal(parseVerdict("<approved />"), "approved");
   // 最終行で判定する。本文の途中のマーカー（指摘の引用など）は見ない
   assert.equal(parseVerdict("<approved/>\nやはり直すべき点があります"), "none");

@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import path from "node:path";
 import type { UsageRecord } from "@earendil-works/pi-coding-agent";
+import { capOutput } from "../lib/utf8.ts";
 import { parseRef } from "../models/catalog.ts";
 import { type AgentDef, isReadOnlyAgent } from "./agents.ts";
 
@@ -254,14 +255,16 @@ export function runChild(spec: ChildSpec, options: RunOptions): Promise<ChildRes
         // JSON でない行は無視する
       }
     };
-    proc.stdout.on("data", (data: Buffer) => {
-      buffer += data.toString();
+    proc.stdout.setEncoding("utf8");
+    proc.stderr.setEncoding("utf8");
+    proc.stdout.on("data", (data: string) => {
+      buffer += data;
       const lines = buffer.split("\n");
       buffer = lines.pop() ?? "";
       for (const line of lines) handleLine(line);
     });
-    proc.stderr.on("data", (data: Buffer) => {
-      if (result.stderr.length < 20000) result.stderr += data.toString();
+    proc.stderr.on("data", (data: string) => {
+      if (result.stderr.length < 20000) result.stderr += data;
     });
 
     const kill = () => {
@@ -291,10 +294,12 @@ export function runChild(spec: ChildSpec, options: RunOptions): Promise<ChildRes
       clearTimeout(timer);
       options.signal?.removeEventListener("abort", onAbort);
       if (buffer.trim()) handleLine(buffer);
-      result.exitCode = code ?? 0;
-      if (result.output.length > OUTPUT_CAP) {
-        result.output = `${result.output.slice(0, OUTPUT_CAP)}\n\n[出力が上限(${OUTPUT_CAP} バイト)を超えたため、途中で切りました]`;
-      }
+      result.exitCode = code ?? 1;
+      result.output = capOutput(
+        result.output,
+        OUTPUT_CAP,
+        `出力が上限(${OUTPUT_CAP / 1024}KB=${OUTPUT_CAP} バイト)を超えたため、途中で切りました`,
+      );
       resolve(result);
     });
   });

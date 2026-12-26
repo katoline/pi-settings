@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 import { formatSubagentDetail, subagentCosts } from "../agent/extensions/harness/usage/children.ts";
 import {
@@ -325,6 +328,44 @@ test("registerUsage: 子の費用が details にだけある（usage エント�
   }
 });
 
+test("registerUsage: 2 回目の session_start のあとは、タイマーが新しい ctx で refresh・render する", async () => {
+  const originalSetInterval = globalThis.setInterval;
+  const originalDateNow = Date.now;
+  let timerCallback: (() => void) | undefined;
+  globalThis.setInterval = ((fn: () => void) => {
+    timerCallback = fn;
+    return 0 as unknown as ReturnType<typeof setInterval>;
+  }) as typeof setInterval;
+  const { handlers } = setupUsage();
+  const first = usageCtx("anthropic", [msg("anthropic", 5)]);
+  const second = usageCtx("anthropic", [msg("opencode-go", 1)]);
+  try {
+    handlers.get("session_start")?.({ reason: "startup" }, first.ctx);
+    await tick();
+    await tick();
+    handlers.get("session_start")?.({ reason: "clear" }, second.ctx);
+    await tick();
+    await tick();
+    await tick();
+    assert.ok(timerCallback, "setInterval が張られるはず");
+    first.statuses.length = 0;
+    second.statuses.length = 0;
+    // 前回の取得から間隔を過ぎた時刻にして、タイマーのコールバックを呼ぶ
+    Date.now = () => originalDateNow() + 120_000;
+    timerCallback();
+    await tick();
+    await tick();
+    // 古い ctx ではなく、今の ctx で描画される。古いセッションの Anthropic の額は出ない
+    assert.deepEqual(first.statuses, []);
+    assert.ok(second.statuses.length > 0);
+    assert.ok(second.statuses.every((status) => status === "Codex ! │ OpenCode !"));
+  } finally {
+    Date.now = originalDateNow;
+    globalThis.setInterval = originalSetInterval;
+    handlers.get("session_shutdown")?.({}, second.ctx);
+  }
+});
+
 test("registerUsage: セッションに Anthropic の使用が無ければ、フッターに Anthropic の行を出さない", async () => {
   const { handlers } = setupUsage();
   const go = usageCtx("opencode-go", [
@@ -354,6 +395,60 @@ test("registerUsage: /usage の過去のセッション（usage エントリが�
   assert.ok(!lines[3]?.includes("うちサブエージェント"), String(lines[3]));
   // サブエージェントの行は、details から出る
   assert.ok(lines[4]?.startsWith("サブエージェント: $0.75（2 件"), String(lines[4]));
+});
+
+test("registerUsage: Go の認証は rt.agentDir の auth.json を読む", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "harness-usage-"));
+  writeFileSync(
+    join(dir, "auth.json"),
+    JSON.stringify({ "opencode-go": { key: "from-agent-dir" } }),
+  );
+  const handlers = new Map<string, UsageHandler>();
+  const commands = new Map<string, (args: string, ctx: unknown) => Promise<void>>();
+  const pi = {
+    on: (name: string, fn: UsageHandler) => handlers.set(name, fn),
+    registerCommand: (
+      name: string,
+      cmd: { handler: (args: string, ctx: unknown) => Promise<void> },
+    ) => commands.set(name, cmd.handler),
+  };
+  registerUsage(pi as never, runtime({ agentDir: dir }), {
+    loadCodex: async () => ({ kind: "ready", data: [] }),
+  });
+  const { ctx, notices } = usageCtx("opencode-go");
+  (ctx as { modelRegistry?: unknown }).modelRegistry = {
+    getProviderAuth: async () => undefined,
+  };
+  const prevKey = process.env.OPENCODE_API_KEY;
+  delete process.env.OPENCODE_API_KEY;
+  const prevFetch = globalThis.fetch;
+  let authorization: string | undefined;
+  globalThis.fetch = (async (_input: unknown, init?: RequestInit) => {
+    const headers = init?.headers as Record<string, string> | undefined;
+    authorization = headers?.Authorization;
+    return new Response(
+      JSON.stringify({
+        usage: {
+          rolling: { status: "ok", percent: 42, resetsAt: "2026-11-19T22:52:17.000Z" },
+          weekly: { status: "ok", percent: 17, resetsAt: "2026-11-23T00:00:00.000Z" },
+          monthly: { status: "ok", percent: 5, resetsAt: "2026-11-20T05:32:10.000Z" },
+        },
+      }),
+      { status: 200 },
+    );
+  }) as typeof fetch;
+  try {
+    await commands.get("usage")?.("", ctx);
+    assert.equal(authorization, "Bearer from-agent-dir");
+    assert.ok(notices[0]?.includes("OpenCode: 5h 42% used"), notices[0]);
+    assert.ok(notices[0]?.includes("7d 17% used"), notices[0]);
+    assert.ok(notices[0]?.includes("30d 5% used"), notices[0]);
+  } finally {
+    globalThis.fetch = prevFetch;
+    if (prevKey === undefined) delete process.env.OPENCODE_API_KEY;
+    else process.env.OPENCODE_API_KEY = prevKey;
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("registerUsage: /usage は Anthropic の行（子の分の注記つき）とサブエージェントの行を出す", async () => {

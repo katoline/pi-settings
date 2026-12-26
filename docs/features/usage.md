@@ -26,12 +26,12 @@
 - `/usage` は 3 つすべてを出し、取得できなかった理由とリセットまでの時間も出す。Anthropic は使っていなければ $0.00
 - `/usage` の Anthropic の行も、フッターと同じく、プロバイダーが `anthropic` のサブエージェントの費用を含む（usage エントリから数える）。子の分があれば「うちサブエージェント $X」と示す。例：`Anthropic API: このセッション $0.35（うちサブエージェント $0.25。pi の見積もり。残高と請求額は Console で確認）`。この「うちサブエージェント」の額は、`kind: "subagent"` の usage エントリから数えるので、全体の額の内数になる（過去のセッションのように usage エントリが無ければ出ない）
 - `/usage` には、サブエージェントの行も出る。例：`サブエージェント: $0.42（3 件、内訳: anthropic $0.30 / opencode-go $0.12。OpenCode Go・Codex はサブスクのため、額は pi の見積もり）`。件数と内訳は、ツール結果の details から数えるので、usage エントリが無い過去のセッションでも出る
-- 内訳の `anthropic` の額は、Anthropic の行の「うちサブエージェント」と同じ額。Anthropic の行とサブエージェントの行を足すと、その分が二重になる（Anthropic の額には、子の usage エントリだけを入れ、details からは足さない）
+- 内訳の `anthropic` の額は、ツール結果の details から数える。`usage` エントリがある子については、内訳の `anthropic` の額は Anthropic の行の「うちサブエージェント」と同じ額になる。過去のセッションなど details にしか無い子は内訳にだけ出る。Anthropic の行とサブエージェントの行を足すと、その分が二重になる（Anthropic の額には、子の usage エントリだけを入れ、details からは足さない）
 - サブエージェント（`PI_SUBAGENT=1`）では登録しない（子のフッターは見えないため。子は `--no-extensions` でハーネスだけを読み込む）
 
 ## 処理
 
-- Codex と Go は 60 秒ごとに取得する（リクエストのタイムアウトは 12 秒）
+- Codex と Go は 60 秒ごとに取得する（リクエストのタイムアウトは 12 秒）。`agent_end` のときにも、前回の取得から 60 秒未満でも即時に取り直す
 - Codex の窓は `limit_window_seconds` で判定する（18000 = 5 時間、604800 = 週）。その窓が無いプランでは、返ってきた窓（例：30 日）を出す
 - Anthropic の額は、セッションの全エントリ（`getEntries()`。`/tree` で捨てた分岐も含む。捨てた分岐の分も課金済みのため。pi 本体のフッターと同じ数え方）のうち、プロバイダーが `anthropic` の assistant メッセージと `type: "usage"` エントリの `usage.cost.total` を合計する。小数 2 桁に丸める
 - サブエージェントの費用は、セッションに `type: "usage"` のエントリとして入る（`subagent/run.ts` が、子の結果ごとに `pi.appendUsage({kind: "subagent", ...})` を呼ぶ。モデルは ID だけ。agy の子は使用量を返さないので記録しない）。Anthropic の額はこのエントリから数えるので、子の費用が二重に入らない
@@ -41,7 +41,7 @@
 - 更新は `turn_end`・`agent_end`・`model_select`・`session_start`。`message_end` は pi がメッセージを保存する前に呼ばれるので使わない
 - `harness/index.ts` で、`registerModels` より前に登録する。pi は同じイベントのハンドラを登録順に待つので、起動時のモデル選択のダイアログ（`registerModels` の `session_start`）の間も、フッターが出る
 - Codex・Go の取得は、`registerUsage` の第 3 引数で差し替えられる（テスト用。省略時は上のエンドポイントから取る）
-- 認証は Pi に保存された資格情報を `getProviderAuth` で取る（OAuth の期限が近ければ pi が更新する）。無ければ Codex は `$CODEX_HOME/auth.json` / `~/.codex/auth.json`、Go は `OPENCODE_API_KEY`、それも無ければ `~/.pi/agent/auth.json` の `opencode-go` のキーを読むだけ（更新しない。`auth.json` のパスは `PI_CODING_AGENT_DIR` を見ずにホームからの固定パス）
+- 認証は Pi に保存された資格情報を `getProviderAuth` で取る（OAuth の期限が近ければ pi が更新する）。無ければ Codex は `$CODEX_HOME/auth.json` / `~/.codex/auth.json`、Go は `OPENCODE_API_KEY`、それも無ければ `<エージェントディレクトリ>/auth.json`（Runtime の `agentDir`。`PI_CODING_AGENT_DIR` があればそれを反映し、既定は `~/.pi/agent`）の `opencode-go` のキーを読むだけ（更新しない）
 
 ## 既知の制約
 
