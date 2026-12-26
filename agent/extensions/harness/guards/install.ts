@@ -3,6 +3,7 @@ import type { Invocation, ParseResult, Word } from "../lib/shell.ts";
 import type { GuardInput } from "../lib/types.ts";
 import { ALLOW, block, blockWithHandoff, combine, type Verdict } from "../lib/verdict.ts";
 import { DELETERS } from "./fs.ts";
+import { GIT_GLOBAL_WITH_VALUE, gitReadOnlySubcommand, gitSubcommand } from "./git.ts";
 import { isInsideOrEqual, wordToAbsolute } from "./paths.ts";
 
 const ROOT_ESCALATION = new Set(["sudo", "doas", "su", "pkexec", "run0"]);
@@ -421,57 +422,6 @@ export function checkProtectedWrite(abs: string, input: GuardInput): Verdict {
   return ALLOW;
 }
 
-const READ_ONLY_GIT_SUBS = new Set([
-  "log",
-  "show",
-  "diff",
-  "status",
-  "rev-parse",
-  "merge-base",
-  "blame",
-  "grep",
-  "ls-files",
-  "show-ref",
-  "describe",
-  "shortlog",
-  "reflog",
-  "cat-file",
-  "ls-tree",
-  "rev-list",
-  "for-each-ref",
-  "remote",
-  "config",
-  "fetch",
-  "show-branch",
-  "name-rev",
-  "check-ignore",
-  "check-attr",
-]);
-const GIT_GLOBAL_WITH_VALUE = new Set([
-  "-C",
-  "-c",
-  "--git-dir",
-  "--work-tree",
-  "--namespace",
-  "--super-prefix",
-  "--exec-path",
-  "--config-env",
-]);
-
-/** git のサブコマンドが読み取り専用か（前置オプションとその値を読み飛ばして判定） */
-function gitReadOnlySubcommand(args: Word[]): boolean {
-  for (let i = 0; i < args.length; i++) {
-    const v = args[i]?.value ?? "";
-    if (GIT_GLOBAL_WITH_VALUE.has(v)) {
-      i++;
-      continue;
-    }
-    if (v.startsWith("-")) continue;
-    return READ_ONLY_GIT_SUBS.has(v);
-  }
-  return false;
-}
-
 /** bash の、保護された場所への書き込み(リダイレクト先と、書き込み系コマンド・削除系コマンドの引数) */
 export function checkProtectedBash(inv: Invocation, input: GuardInput): Verdict {
   const verdicts: Verdict[] = [];
@@ -496,7 +446,7 @@ export function checkProtectedBash(inv: Invocation, input: GuardInput): Verdict 
   }
   if (inv.name === "tar" || inv.name === "unzip") {
     let extracting = false;
-    let dest: Word | undefined;
+    const dests: Word[] = [];
     const args = inv.args;
     if (inv.name === "tar") {
       // 古い形式（`tar xCf dir archive`・`tar xfC archive dir` など）の先頭のオプション束も見る
@@ -507,7 +457,8 @@ export function checkProtectedBash(inv: Invocation, input: GuardInput): Verdict 
         for (const c of first) {
           if (c === "x") extracting = true;
           else if (c === "C") {
-            dest = args[pos];
+            const dest = args[pos];
+            if (dest) dests.push(dest);
             pos++;
           } else if ("fTXb".includes(c)) {
             pos++;
@@ -521,9 +472,11 @@ export function checkProtectedBash(inv: Invocation, input: GuardInput): Verdict 
         if (v === "--") break;
         if (v.startsWith("--")) {
           if (v === "--extract" || v === "--get") extracting = true;
-          else if (v === "--directory") dest = args[++i];
-          else if (v.startsWith("--directory=")) {
-            dest = { ...w, value: v.slice("--directory=".length) };
+          else if (v === "--directory") {
+            const dest = args[++i];
+            if (dest) dests.push(dest);
+          } else if (v.startsWith("--directory=")) {
+            dests.push({ ...w, value: v.slice("--directory=".length) });
           }
         } else if (v.startsWith("-") && v !== "-") {
           const letters = v.slice(1);
@@ -532,7 +485,12 @@ export function checkProtectedBash(inv: Invocation, input: GuardInput): Verdict 
             if (c === "x") extracting = true;
             if (c === "C") {
               const rest = letters.slice(j + 1);
-              dest = rest ? { ...w, value: rest } : args[++i];
+              if (rest) {
+                dests.push({ ...w, value: rest });
+              } else {
+                const dest = args[++i];
+                if (dest) dests.push(dest);
+              }
               break;
             }
           }
@@ -551,7 +509,12 @@ export function checkProtectedBash(inv: Invocation, input: GuardInput): Verdict 
             if (c && "ltpcZ".includes(c)) listOnly = true;
             if (c === "d") {
               const rest = letters.slice(j + 1);
-              dest = rest ? { ...w, value: rest } : args[++i];
+              if (rest) {
+                dests.push({ ...w, value: rest });
+              } else {
+                const dest = args[++i];
+                if (dest) dests.push(dest);
+              }
               break;
             }
           }
@@ -559,7 +522,11 @@ export function checkProtectedBash(inv: Invocation, input: GuardInput): Verdict 
       }
       extracting = !listOnly;
     }
-    if (extracting) checkWord(dest ?? { value: ".", dynamic: false, glob: false });
+    if (extracting) {
+      const targets: Word[] =
+        dests.length > 0 ? dests : [{ value: ".", dynamic: false, glob: false }];
+      for (const dest of targets) checkWord(dest);
+    }
   }
   if (DELETERS.has(inv.name)) {
     checkPathArgs(inv.args);
@@ -632,20 +599,62 @@ export function checkProtectedBash(inv: Invocation, input: GuardInput): Verdict 
           checkWord({ ...w, value: w.value.slice(w.value.indexOf("=") + 1) });
         }
       }
-    } else if (inv.name === "sed" || inv.name === "perl") {
-      const hasExprOption = inv.args.some((w) =>
-        inv.name === "sed"
-          ? w.value === "-e" ||
-            w.value === "--expression" ||
-            w.value === "-f" ||
-            w.value === "--file" ||
-            w.value.startsWith("--expression=") ||
-            w.value.startsWith("--file=") ||
-            /^-[a-zA-Z]*[ef]/.test(w.value)
-          : w.value === "-e" ||
-            w.value === "-E" ||
-            w.value.startsWith("-e") ||
-            w.value.startsWith("-E"),
+    } else if (inv.name === "sed") {
+      let endOfOptions = false;
+      let hasExpr = false;
+      let positionalCount = 0;
+      for (let i = 0; i < inv.args.length; i++) {
+        const w = inv.args[i] as Word;
+        const v = w.value;
+        if (!endOfOptions && v === "--") {
+          endOfOptions = true;
+          continue;
+        }
+        if (!endOfOptions && v.startsWith("--")) {
+          const eq = v.indexOf("=");
+          const key = eq >= 0 ? v.slice(0, eq) : v;
+          if (key === "--expression" || key === "--file") {
+            hasExpr = true;
+            if (eq < 0) i++;
+            continue;
+          }
+          if (key === "--line-length") {
+            if (eq < 0) i++;
+            continue;
+          }
+          continue;
+        }
+        if (!endOfOptions && v.startsWith("-") && v.length > 1) {
+          const letters = v.slice(1);
+          for (let j = 0; j < letters.length; j++) {
+            const c = letters[j];
+            if (c === "e" || c === "f" || c === "l") {
+              if (c === "e" || c === "f") hasExpr = true;
+              if (!letters.slice(j + 1)) i++;
+              break;
+            }
+            if (c === "i") {
+              // macOS の `sed -i ''` は、直後の空文字を拡張子として受け取る
+              if (!letters.slice(j + 1)) {
+                const next = inv.args[i + 1];
+                if (next && next.value === "") i++;
+              }
+              break;
+            }
+          }
+          continue;
+        }
+        positionalCount++;
+        if (!hasExpr && positionalCount === 1) continue; // スクリプト本体
+        checkWord(w);
+      }
+    } else if (inv.name === "perl") {
+      const hasExprOption = inv.args.some(
+        (w) =>
+          w.value === "-e" ||
+          w.value === "-E" ||
+          w.value.startsWith("-e") ||
+          w.value.startsWith("-E"),
       );
       let skipNext = false;
       let skipScript = !hasExprOption;
@@ -655,13 +664,7 @@ export function checkProtectedBash(inv: Invocation, input: GuardInput): Verdict 
           continue;
         }
         if (w.value.startsWith("-")) {
-          if (
-            inv.name === "sed"
-              ? ["-e", "--expression", "-f", "--file"].includes(w.value)
-              : ["-e", "-E"].includes(w.value)
-          ) {
-            skipNext = true;
-          }
+          if (["-e", "-E"].includes(w.value)) skipNext = true;
           continue;
         }
         if (skipScript) {
@@ -670,24 +673,115 @@ export function checkProtectedBash(inv: Invocation, input: GuardInput): Verdict 
         }
         checkWord(w);
       }
-    } else if (inv.name === "git" && gitReadOnlySubcommand(inv.args)) {
-      // 読み取り専用のサブコマンドは、変数で組み立てたリビジョンなどを書き込み先と誤認しない
-    } else {
-      let skipGitValue = false;
-      for (const w of inv.args) {
-        if (inv.name === "dd") {
-          // `dd` は `of=` だけが書き込み先。`if=` は読み取り元なので保護パスの書き込み判定には使わない
-          const m = /^of=(.*)$/.exec(w.value);
-          if (!m) continue;
-          checkWord({ ...w, value: m[1] ?? "" });
-          continue;
+    } else if (inv.name === "git") {
+      if (!gitReadOnlySubcommand(inv.args)) {
+        let gitCwd = input.env.cwd;
+        let gitInput = input;
+        const checkGitFlagValue = (raw: Word): string | null => {
+          if (raw.dynamic) {
+            verdicts.push(block(dynamicMessage));
+            return null;
+          }
+          const t = wordToAbsolute(raw, gitInput);
+          if (!t) {
+            verdicts.push(block(dynamicMessage));
+            return null;
+          }
+          verdicts.push(checkProtectedWrite(t.abs, gitInput));
+          return t.abs;
+        };
+        let i = 0;
+        // git の前置オプションを読み、-C / --work-tree / --git-dir の値も検査する
+        while (i < inv.args.length) {
+          const w = inv.args[i] as Word;
+          const v = w.value;
+          if (!v.startsWith("-") || v === "-") break;
+          if (v === "--") break;
+          if (v === "-C" || v === "--git-dir" || v === "--work-tree") {
+            const value = inv.args[i + 1];
+            if (value) {
+              const abs = checkGitFlagValue(value);
+              if (v === "-C" && abs) {
+                gitCwd = abs;
+                gitInput = { ...input, env: { ...input.env, cwd: gitCwd } };
+              }
+            }
+            i += 2;
+            continue;
+          }
+          if (v.startsWith("--git-dir=") || v.startsWith("--work-tree=")) {
+            checkGitFlagValue({ ...w, value: v.slice(v.indexOf("=") + 1) });
+            i++;
+            continue;
+          }
+          if (v.startsWith("-C") && v.length > 2) {
+            const abs = checkGitFlagValue({ ...w, value: v.slice(2) });
+            if (abs) {
+              gitCwd = abs;
+              gitInput = { ...input, env: { ...input.env, cwd: gitCwd } };
+            }
+            i++;
+            continue;
+          }
+          if (GIT_GLOBAL_WITH_VALUE.has(v)) {
+            i += 2;
+            continue;
+          }
+          i++;
         }
-        if (inv.name === "git") {
-          // commit メッセージや検索語などの値はパスではない
+        // 解決後の実効作業ディレクトリ自体も保護パスに含まれないか検査する
+        verdicts.push(checkProtectedWrite(gitCwd, gitInput));
+        const configWrite = gitSubcommand(inv)?.sub === "config";
+        let skipGitValue = false;
+        for (; i < inv.args.length; i++) {
+          const w = inv.args[i] as Word;
           if (skipGitValue) {
             skipGitValue = false;
             continue;
           }
+          // `git config --file <path>` / `-f <path>` は設定の書き込み先
+          if (configWrite && (w.value === "-f" || w.value === "--file")) {
+            const value = inv.args[i + 1];
+            if (value) {
+              const t = wordToAbsolute(value, gitInput);
+              if (!t) verdicts.push(block(dynamicMessage));
+              else verdicts.push(checkProtectedWrite(t.abs, gitInput));
+            }
+            i++;
+            continue;
+          }
+          if (
+            configWrite &&
+            (w.value.startsWith("--file=") ||
+              (w.value.startsWith("-f") && w.value.length > 2 && !w.value.startsWith("--")))
+          ) {
+            const raw = w.value.startsWith("--file=")
+              ? w.value.slice("--file=".length)
+              : w.value.slice(2);
+            const t = wordToAbsolute({ ...w, value: raw }, gitInput);
+            if (!t) verdicts.push(block(dynamicMessage));
+            else verdicts.push(checkProtectedWrite(t.abs, gitInput));
+            continue;
+          }
+          // `git diff --output <path>` / `--output=<path>` は書き込み先
+          if (w.value === "--output") {
+            const value = inv.args[i + 1];
+            if (value) {
+              const t = wordToAbsolute(value, gitInput);
+              if (!t) verdicts.push(block(dynamicMessage));
+              else verdicts.push(checkProtectedWrite(t.abs, gitInput));
+            }
+            i++;
+            continue;
+          }
+          if (w.value.startsWith("--output=")) {
+            const raw = w.value.slice("--output=".length);
+            const t = wordToAbsolute({ ...w, value: raw }, gitInput);
+            if (!t) verdicts.push(block(dynamicMessage));
+            else verdicts.push(checkProtectedWrite(t.abs, gitInput));
+            continue;
+          }
+          // commit メッセージや検索語などの値はパスではない
           if (
             /^(-[A-Za-z]*[mF]|--message|--file|--grep|--grep-reflog|--author|--committer|--format|--pretty|--date|--since|--until|--encoding|--max-count|--skip|--git-dir|--work-tree|--namespace|--super-prefix|--exec-path|--config-env|-C|-c)$/.test(
               w.value,
@@ -696,7 +790,22 @@ export function checkProtectedBash(inv: Invocation, input: GuardInput): Verdict 
             skipGitValue = true;
             continue;
           }
-          if (/^--(message|file)=/.test(w.value)) continue;
+          if (/^--(message|file|git-dir|work-tree)=/.test(w.value)) continue;
+          if (w.value.startsWith("-")) continue;
+          const t = wordToAbsolute(w, gitInput);
+          if (!t) verdicts.push(block(dynamicMessage));
+          else if (t.abs.startsWith("/")) verdicts.push(checkProtectedWrite(t.abs, gitInput));
+        }
+      }
+      // 読み取り専用のサブコマンドは、変数で組み立てたリビジョンなどを書き込み先と誤認しない
+    } else {
+      for (const w of inv.args) {
+        if (inv.name === "dd") {
+          // `dd` は `of=` だけが書き込み先。`if=` は読み取り元なので保護パスの書き込み判定には使わない
+          const m = /^of=(.*)$/.exec(w.value);
+          if (!m) continue;
+          checkWord({ ...w, value: m[1] ?? "" });
+          continue;
         }
         if (w.value.startsWith("-")) continue;
         checkWord(w);

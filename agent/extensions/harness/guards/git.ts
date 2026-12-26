@@ -4,6 +4,126 @@ import type { Invocation, Word } from "../lib/shell.ts";
 import type { GuardInput } from "../lib/types.ts";
 import { ALLOW, block, blockWithHandoff, combine, type Verdict } from "../lib/verdict.ts";
 
+const READ_ONLY_GIT_SUBS = new Set([
+  "log",
+  "show",
+  "diff",
+  "status",
+  "rev-parse",
+  "merge-base",
+  "blame",
+  "grep",
+  "ls-files",
+  "show-ref",
+  "describe",
+  "shortlog",
+  "reflog",
+  "cat-file",
+  "ls-tree",
+  "rev-list",
+  "for-each-ref",
+  "show-branch",
+  "name-rev",
+  "check-ignore",
+  "check-attr",
+]);
+export const GIT_GLOBAL_WITH_VALUE = new Set([
+  "-C",
+  "-c",
+  "--git-dir",
+  "--work-tree",
+  "--namespace",
+  "--super-prefix",
+  "--exec-path",
+  "--config-env",
+]);
+
+const REMOTE_READ_ONLY_ACTIONS = new Set(["show", "get-url"]);
+const CONFIG_READ_FLAGS = new Set([
+  "--get",
+  "--get-all",
+  "--get-regexp",
+  "--get-urlmatch",
+  "--get-color",
+  "--get-colorbool",
+  "--list",
+]);
+const CONFIG_WRITE_FLAGS = new Set([
+  "--add",
+  "--unset",
+  "--unset-all",
+  "--replace-all",
+  "--rename-section",
+  "--remove-section",
+  "--edit",
+]);
+const CONFIG_VALUE_FLAGS = new Set(["--file", "--blob", "--type", "--default", "--comment"]);
+
+/** `git config` の引数が読み取りだけか（値付きオプションの値は位置引数に数えない） */
+function gitConfigReadOnly(args: string[]): boolean {
+  let explicitRead = false;
+  let write = false;
+  const positionals: string[] = [];
+  let endOfOptions = false;
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i] as string;
+    if (endOfOptions) {
+      positionals.push(a);
+      continue;
+    }
+    if (a === "--") {
+      endOfOptions = true;
+      continue;
+    }
+    if (a.startsWith("--")) {
+      const eq = a.indexOf("=");
+      const key = eq >= 0 ? a.slice(0, eq) : a;
+      if (CONFIG_WRITE_FLAGS.has(key)) write = true;
+      if (CONFIG_READ_FLAGS.has(key)) explicitRead = true;
+      if (CONFIG_VALUE_FLAGS.has(key) && eq < 0) i++;
+      continue;
+    }
+    if (a.startsWith("-") && a.length > 1) {
+      const letters = a.slice(1);
+      for (let j = 0; j < letters.length; j++) {
+        const ch = letters[j];
+        if (ch === "l") explicitRead = true;
+        else if (ch === "e") write = true;
+        else if (ch === "f") {
+          if (j === letters.length - 1) i++;
+          break;
+        }
+      }
+      continue;
+    }
+    positionals.push(a);
+  }
+  if (write) return false;
+  if (explicitRead) return true;
+  return positionals.length <= 1;
+}
+
+/** `git remote` の引数が読み取りだけか（位置引数なしの一覧か show / get-url だけ） */
+function gitRemoteReadOnly(args: string[]): boolean {
+  const positionals: string[] = [];
+  for (const a of args) {
+    if (a === "--") continue;
+    if (a.startsWith("-")) continue;
+    positionals.push(a);
+  }
+  if (positionals.length === 0) return true;
+  return REMOTE_READ_ONLY_ACTIONS.has(positionals[0] as string);
+}
+
+function gitSubcommandReadOnly(sub: string, args: string[]): boolean {
+  if (sub === "remote") return gitRemoteReadOnly(args);
+  if (sub === "config") return gitConfigReadOnly(args);
+  if (!READ_ONLY_GIT_SUBS.has(sub)) return false;
+  // `--output` / `--output=<path>` はファイルに書き出すので読み取り専用にしない
+  if (args.some((a) => a === "--output" || a.startsWith("--output="))) return false;
+  return true;
+}
+
 export interface GitCall {
   sub: string;
   args: string[];
@@ -15,22 +135,38 @@ export interface GitCall {
   dynamicDir: boolean;
 }
 
-/** `git` の前置オプション（-C、-c など）を読み飛ばして、サブコマンドと残りの引数を返す */
-export function gitSubcommand(inv: Invocation): GitCall | null {
-  const words = inv.args;
+/** git の前置オプション（-C、-c など）を読み飛ばし、サブコマンドの位置と -C の値を返す */
+function parseGitGlobal(words: Word[]): {
+  subIndex: number;
+  dirs: string[];
+  dynamicDir: boolean;
+} {
   let i = 0;
   const dirs: string[] = [];
   let dynamicDir = false;
-  const withValue = new Set(["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path"]);
+  const recordDir = (w: Word | undefined) => {
+    if (!w) return;
+    if (w.dynamic) dynamicDir = true;
+    else dirs.push(w.value);
+  };
   while (i < words.length) {
-    const v = words[i]?.value ?? "";
-    if (withValue.has(v)) {
-      const next = words[i + 1];
-      if (v === "-C") {
-        if (next?.dynamic) dynamicDir = true;
-        else if (next) dirs.push(next.value);
-      }
+    const w = words[i] as Word;
+    const v = w.value;
+    if (v.startsWith("--")) {
+      const eq = v.indexOf("=");
+      const key = eq >= 0 ? v.slice(0, eq) : v;
+      if (GIT_GLOBAL_WITH_VALUE.has(key) && eq < 0) i += 2;
+      else i++;
+      continue;
+    }
+    if (GIT_GLOBAL_WITH_VALUE.has(v)) {
+      if (v === "-C") recordDir(words[i + 1]);
       i += 2;
+      continue;
+    }
+    if ((v.startsWith("-C") || v.startsWith("-c")) && v.length > 2) {
+      if (v.startsWith("-C")) recordDir({ ...w, value: v.slice(2) });
+      i++;
       continue;
     }
     if (v.startsWith("-")) {
@@ -39,9 +175,27 @@ export function gitSubcommand(inv: Invocation): GitCall | null {
     }
     break;
   }
-  const sub = words[i];
+  return { subIndex: i, dirs, dynamicDir };
+}
+
+/** git の引数が、読み取り専用のサブコマンドだけか（前置オプションとその値を読み飛ばして判定） */
+export function gitReadOnlySubcommand(args: Word[]): boolean {
+  const { subIndex } = parseGitGlobal(args);
+  const sub = args[subIndex];
+  if (!sub) return false;
+  return gitSubcommandReadOnly(
+    sub.value,
+    args.slice(subIndex + 1).map((w) => w.value),
+  );
+}
+
+/** `git` の前置オプション（-C、-c など）を読み飛ばして、サブコマンドと残りの引数を返す */
+export function gitSubcommand(inv: Invocation): GitCall | null {
+  const words = inv.args;
+  const { subIndex, dirs, dynamicDir } = parseGitGlobal(words);
+  const sub = words[subIndex];
   if (!sub) return null;
-  const rest = words.slice(i + 1);
+  const rest = words.slice(subIndex + 1);
   return {
     sub: sub.value,
     args: rest.map((w) => w.value),
@@ -235,11 +389,8 @@ function destructiveGit(sub: string, args: string[], input: GuardInput): Verdict
         ? ALLOW
         : deny("`git clean` は追跡されていないファイルを削除するため、");
     case "checkout": {
-      const cwd = input.fs.resolve(input.env.cwd);
       const existingPath = checkoutPositionals(args).some((arg) => {
         const resolved = input.fs.resolve(path.resolve(input.env.cwd, arg));
-        const rel = path.relative(cwd, resolved);
-        if (rel.startsWith("..") || path.isAbsolute(rel)) return false;
         return existsSync(resolved);
       });
       const discards = has("--", ".", "-f", "--force") || shortHas("f") || existingPath;

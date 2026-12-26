@@ -73,10 +73,12 @@ interface Builder {
   dynamic: boolean;
   glob: boolean;
   started: boolean;
+  /** クォート・エスケープ・展開を含まない、素の語か（`{` / `}` の予約語判定に使う） */
+  bare: boolean;
 }
 
 function newBuilder(): Builder {
-  return { value: "", dynamic: false, glob: false, started: false };
+  return { value: "", dynamic: false, glob: false, started: false, bare: true };
 }
 
 /** `(` から対応する `)` までを返す(クォートと入れ子を考慮)。見つからなければ -1 */
@@ -204,12 +206,119 @@ function parseInto(
   // `( ... )` の内側はサブシェル。cd を外側へ漏らさない
   let scopeSubshellId = subshellId;
   let scopeParentSubshellId = parentSubshellId;
-  const parenStack: { subshellId: number | undefined; parentSubshellId: number | undefined }[] = [];
+  // 現在の AND-OR リスト（単独の `&` でまとめてバックグラウンドにするコマンド群）の先頭
+  let listStart = out.commands.length;
+  // `&&` / `||` の直後の改行では AND-OR リストを切らない
+  let andOrContinuation = false;
+  const parenStack: {
+    subshellId: number | undefined;
+    parentSubshellId: number | undefined;
+    listStart: number;
+    commandStart: number;
+  }[] = [];
+  // `{ ... }` は語として解析されるので、開始位置を別に追う
+  const braceGroupStarts: number[] = [];
+  // 直後の `|` とパイプラインを共有する `{ ... }` の、終端の語を出すコマンドの確定待ち
+  let pendingBraceGroup: { start: number; linkId: number } | undefined;
+  let i = 0;
+  const n = input.length;
+
+  // リダイレクトのターゲット語を、クォートとエスケープを考慮して読み飛ばす。読めなければ -1
+  const skipRedirectTarget = (start: number): number => {
+    let j = start;
+    let any = false;
+    while (j < n) {
+      const c = input[j] as string;
+      if (c === " " || c === "\t" || c === "\n") break;
+      if (c === "|" || c === "&" || c === ";" || c === "(" || c === ")" || c === "<" || c === ">") {
+        break;
+      }
+      if (c === "\\") {
+        any = true;
+        j += 2;
+        continue;
+      }
+      if (c === "'" || c === '"') {
+        any = true;
+        const quote = c;
+        j++;
+        while (j < n && input[j] !== quote) {
+          if (quote === '"' && input[j] === "\\") j++;
+          j++;
+        }
+        if (j >= n) return -1;
+        j++;
+        continue;
+      }
+      any = true;
+      j++;
+    }
+    return any ? j : -1;
+  };
+
+  // 現在位置から空白・タブとリダイレクトを飛ばした先が単独の `|`（`||` ではない）か。
+  // `( ... ) 2>/dev/null | sh` や `{ ...; } 2>/dev/null | sh` でもグループと後続を関連付ける
+  const hasSinglePipeAfter = (from: number): boolean => {
+    let j = from;
+    for (;;) {
+      while (input[j] === " " || input[j] === "\t") j++;
+      if (input[j] === "|") return input[j + 1] !== "|";
+      const digitsStart = j;
+      while (j < n && /[0-9]/.test(input[j] as string)) j++;
+      const c = input[j];
+      let opLen = 0;
+      if (c === ">" || c === "<") {
+        const next = input[j + 1];
+        if (c === ">" && (next === ">" || next === "|" || next === "&")) opLen = 2;
+        else if (c === "<" && next === "<") {
+          const third = input[j + 2];
+          opLen = third === "<" || third === "-" ? 3 : 2;
+        } else if (c === "<" && (next === "&" || next === ">")) opLen = 2;
+        else opLen = 1;
+      } else if (c === "&" && input[j + 1] === ">" && j === digitsStart) {
+        opLen = input[j + 2] === ">" ? 3 : 2;
+      }
+      if (opLen === 0) return false;
+      j += opLen;
+      while (input[j] === " " || input[j] === "\t") j++;
+      const targetEnd = skipRedirectTarget(j);
+      if (targetEnd < 0) return false;
+      j = targetEnd;
+    }
+  };
 
   const endWord = () => {
     if (!cur.started) return;
     const word: Word = { value: cur.value, dynamic: cur.dynamic, glob: cur.glob };
+    const bare = cur.bare;
     cur = newBuilder();
+    if (
+      !pendingRedirect &&
+      !word.dynamic &&
+      bare &&
+      word.value === "{" &&
+      words.every(
+        (w) =>
+          RESERVED_SEPARATORS.has(w.value) ||
+          isAssignment(w) ||
+          SIMPLE_WRAPPERS.has(w.value) ||
+          w.value.startsWith("-"),
+      )
+    ) {
+      braceGroupStarts.push(out.commands.length);
+    } else if (
+      !pendingRedirect &&
+      !word.dynamic &&
+      bare &&
+      word.value === "}" &&
+      braceGroupStarts.length > 0 &&
+      words.every((w) => RESERVED_SEPARATORS.has(w.value) || isAssignment(w))
+    ) {
+      const braceStart = braceGroupStarts.pop() as number;
+      if (hasSinglePipeAfter(i)) {
+        pendingBraceGroup = { start: braceStart, linkId: counter.next++ };
+      }
+    }
     if (pendingRedirect) {
       redirects.push({ op: pendingRedirect.op, target: word });
       pendingRedirect = null;
@@ -218,17 +327,14 @@ function parseInto(
     }
   };
 
-  const endCommand = (override?: {
-    subshellId: number | undefined;
-    parentSubshellId?: number | undefined;
-  }) => {
+  const endCommand = () => {
     endWord();
     if (pendingRedirect) pendingRedirect = null;
     if (words.length > 0 || redirects.length > 0) {
       pipelineId ??= counter.next++;
-      const sid = override ? override.subshellId : scopeSubshellId;
-      const pid = override ? override.parentSubshellId : scopeParentSubshellId;
-      out.commands.push({
+      const sid = scopeSubshellId;
+      const pid = scopeParentSubshellId;
+      const command: SimpleCommand = {
         words,
         redirects,
         nested,
@@ -237,9 +343,19 @@ function parseInto(
         afterCd: false,
         pipelineId,
         ...(pipedFrom ? { pipedFrom: true } : {}),
-      });
+      };
+      out.commands.push(command);
+      if (pendingBraceGroup) {
+        const { start, linkId } = pendingBraceGroup;
+        pendingBraceGroup = undefined;
+        for (let k = start; k < out.commands.length; k++) {
+          (out.commands[k] as SimpleCommand).pipelineId = linkId;
+        }
+        pipelineId = linkId;
+      }
       pipeContinuation = false;
       pipedFrom = false;
+      andOrContinuation = false;
     }
     words = [];
     redirects = [];
@@ -248,13 +364,12 @@ function parseInto(
   const addSubstitution = (inner: string, raw: string) => {
     cur.started = true;
     cur.dynamic = true;
+    cur.bare = false;
     cur.value += raw;
     const id = counter.nextSubshell++;
     parseInto(inner, out, true, counter, id, scopeSubshellId);
   };
 
-  let i = 0;
-  const n = input.length;
   while (i < n) {
     const ch = input[i] as string;
 
@@ -274,6 +389,7 @@ function parseInto(
     if (ch === "\n") {
       endCommand();
       if (!pipeContinuation) pipelineId = undefined;
+      if (!pipeContinuation && !andOrContinuation) listStart = out.commands.length;
       i++;
       // ヒアドキュメントの本体を読み飛ばす
       while (heredocs.length > 0) {
@@ -300,6 +416,7 @@ function parseInto(
         continue;
       }
       cur.started = true;
+      cur.bare = false;
       cur.value += input[i + 1] ?? "";
       i += 2;
       continue;
@@ -317,6 +434,7 @@ function parseInto(
         return;
       }
       cur.started = true;
+      cur.bare = false;
       cur.value += input.slice(i + 1, end);
       i = end + 1;
       continue;
@@ -324,6 +442,7 @@ function parseInto(
 
     if (ch === '"') {
       cur.started = true;
+      cur.bare = false;
       i++;
       let closed = false;
       while (i < n) {
@@ -472,10 +591,18 @@ function parseInto(
         pipelineId = undefined;
         pipeContinuation = false;
         pipedFrom = false;
-        parenStack.push({ subshellId: scopeSubshellId, parentSubshellId: scopeParentSubshellId });
+        const groupStart = out.commands.length;
+        parenStack.push({
+          subshellId: scopeSubshellId,
+          parentSubshellId: scopeParentSubshellId,
+          listStart,
+          commandStart: groupStart,
+        });
         const parent = scopeSubshellId;
         scopeSubshellId = counter.nextSubshell++;
         scopeParentSubshellId = parent;
+        listStart = groupStart;
+        andOrContinuation = false;
         i++;
         continue;
       }
@@ -485,32 +612,43 @@ function parseInto(
         pipeContinuation = false;
         pipedFrom = false;
         const prev = parenStack.pop();
+        const groupStart = prev?.commandStart ?? out.commands.length;
         if (prev) {
           scopeSubshellId = prev.subshellId;
           scopeParentSubshellId = prev.parentSubshellId;
+          listStart = prev.listStart;
+        }
+        // `( ... )` は右辺のコマンドなので、グループの後ろで AND-OR リストを続けない
+        andOrContinuation = false;
+        if (hasSinglePipeAfter(i + 1)) {
+          const linkId = counter.next++;
+          for (let k = groupStart; k < out.commands.length; k++) {
+            (out.commands[k] as SimpleCommand).pipelineId = linkId;
+          }
+          pipelineId = linkId;
         }
         i++;
         continue;
       }
       if (ch === "&" && input[i + 1] !== "&") {
-        // `cmd &` はサブシェルで動く。このパイプラインの cd を外側へ漏らさない
-        let first = out.commands.length;
-        while (
-          first > 0 &&
-          pipelineId !== undefined &&
-          out.commands[first - 1]?.pipelineId === pipelineId
-        )
-          first--;
+        // `cmd &` は AND-OR リスト全体をサブシェルで動かす。リスト内の cd を外側へ漏らさない
         const bgId = counter.nextSubshell++;
         const bgParent = scopeSubshellId;
-        endCommand({ subshellId: bgId, parentSubshellId: bgParent });
-        for (let k = first; k < out.commands.length; k++) {
-          const c = out.commands[k];
-          if (!c) continue;
-          c.subshellId = bgId;
-          if (bgParent !== undefined) c.parentSubshellId = bgParent;
-          else delete c.parentSubshellId;
+        endCommand();
+        for (let k = listStart; k < out.commands.length; k++) {
+          const c = out.commands[k] as SimpleCommand;
+          if (c.subshellId === scopeSubshellId) {
+            // このスコープの直接のコマンドは、バックグラウンドのサブシェルへ移す
+            c.subshellId = bgId;
+            if (bgParent !== undefined) c.parentSubshellId = bgParent;
+            else delete c.parentSubshellId;
+          } else if (c.parentSubshellId === scopeSubshellId) {
+            // このスコープ内で作られた入れ子の `( )` / `$( )` は、親だけをバックグラウンドへ付け替える
+            c.parentSubshellId = bgId;
+          }
         }
+        listStart = out.commands.length;
+        andOrContinuation = false;
         pipelineId = undefined;
         pipeContinuation = false;
         pipedFrom = false;
@@ -518,6 +656,7 @@ function parseInto(
         continue;
       }
       const isPipe = ch === "|" && input[i + 1] !== "|";
+      const isAndOr = (ch === "&" && input[i + 1] === "&") || (ch === "|" && input[i + 1] === "|");
       endCommand();
       i++;
       if ((ch === "&" || ch === "|") && input[i] === ch) i++;
@@ -526,10 +665,17 @@ function parseInto(
       if (isPipe) {
         pipeContinuation = true;
         pipedFrom = true;
+        andOrContinuation = false;
       } else {
         pipelineId = undefined;
         pipeContinuation = false;
         pipedFrom = false;
+        if (isAndOr) {
+          andOrContinuation = true;
+        } else {
+          listStart = out.commands.length;
+          andOrContinuation = false;
+        }
       }
       continue;
     }
@@ -790,6 +936,8 @@ function expandShellInvocations(parsed: ParseResult, counter: PipelineCounter): 
     const ownerSubshellId = owner.subshellId;
     // `sh -c` は子プロセスなので、内側の cd を外側へ漏らさないよう新しいサブシェルにする
     const scopeSubshellId = isolateShell ? counter.nextSubshell++ : ownerSubshellId;
+    // eval は現在のサブシェルを引き継ぐので、親も元のコマンドと同じにする（自己参照にしない）
+    const directParentSubshellId = isolateShell ? ownerSubshellId : owner.parentSubshellId;
     const mapped = inner.commands.map((c) => {
       if (c.subshellId === undefined) {
         if (scopeSubshellId === undefined) return { ...c, nested: true };
@@ -797,7 +945,9 @@ function expandShellInvocations(parsed: ParseResult, counter: PipelineCounter): 
           ...c,
           nested: true,
           subshellId: scopeSubshellId,
-          ...(ownerSubshellId !== undefined ? { parentSubshellId: ownerSubshellId } : {}),
+          ...(directParentSubshellId !== undefined
+            ? { parentSubshellId: directParentSubshellId }
+            : {}),
         };
       }
       // 内側で新しく作られたコマンド置換は、展開元のサブシェルを親にする

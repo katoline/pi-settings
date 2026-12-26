@@ -366,3 +366,136 @@ test("( ... ) と & の中のコマンドは別の subshell になり、sh -c --
     invocations(parseShell("sh -c -- 'cd /tmp && rm x'")).every((i) => i.subshellId !== undefined),
   );
 });
+
+test("単独の & は AND-OR リスト全体を同じサブシェルにする", () => {
+  const found = invocations(parseShell("cd /a && b & c"));
+  const cd = found.find((i) => i.name === "cd");
+  const b = found.find((i) => i.name === "b");
+  const c = found.find((i) => i.name === "c");
+  assert.ok(cd?.subshellId !== undefined);
+  assert.equal(cd.subshellId, b?.subshellId);
+  assert.equal(c?.subshellId, undefined);
+  // `&&` / `||` の直後の改行でもリストが切れない
+  const cont = invocations(parseShell("cd /a &&\nb & c"));
+  assert.ok(cont.find((i) => i.name === "cd")?.subshellId !== undefined);
+  assert.equal(
+    cont.find((i) => i.name === "cd")?.subshellId,
+    cont.find((i) => i.name === "b")?.subshellId,
+  );
+  assert.equal(cont.find((i) => i.name === "c")?.subshellId, undefined);
+  // 内側の `( )` とコマンド置換の subshellId は上書きしない
+  const nested = invocations(parseShell("cd /a && (b && c) & d"));
+  const nestedCd = nested.find((i) => i.name === "cd");
+  const nestedParen = nested.find((i) => i.name === "b");
+  assert.ok(nestedCd?.subshellId !== undefined);
+  assert.ok(nestedParen?.subshellId !== undefined);
+  assert.notEqual(nestedCd.subshellId, nestedParen.subshellId);
+  assert.equal(nested.find((i) => i.name === "c")?.subshellId, nestedParen.subshellId);
+  assert.equal(nested.find((i) => i.name === "d")?.subshellId, undefined);
+});
+
+test("単独の & は、入れ子の ( ) / $( ) の親をバックグラウンドのサブシェルへ付け替える", () => {
+  // `cd && ( ... ) &`: 外側の cd と入れ子の ( ) の両方が background の子になる
+  const first = parseShell("cd ~/Documents && (rm -rf old) &");
+  const firstCd = first.commands.find((c) => c.words[0]?.value === "cd");
+  const firstRm = first.commands.find((c) => c.words[0]?.value === "rm");
+  assert.ok(firstCd?.subshellId !== undefined);
+  assert.ok(firstRm?.subshellId !== undefined);
+  assert.notEqual(firstRm.subshellId, firstCd.subshellId);
+  assert.equal(firstRm.parentSubshellId, firstCd.subshellId);
+
+  // `( cd && true & rm )`: 内側の & は cd / true だけを子サブシェルにし、rm は ( ) のまま
+  const second = parseShell("(cd ~/Dev/hobby && true & rm -rf old)");
+  const secondCd = second.commands.find((c) => c.words[0]?.value === "cd");
+  const secondTrue = second.commands.find((c) => c.words[0]?.value === "true");
+  const secondRm = second.commands.find((c) => c.words[0]?.value === "rm");
+  assert.ok(secondCd?.subshellId !== undefined);
+  assert.equal(secondCd.subshellId, secondTrue?.subshellId);
+  assert.ok(secondRm?.subshellId !== undefined);
+  assert.notEqual(secondCd.subshellId, secondRm.subshellId);
+  assert.equal(secondCd.parentSubshellId, secondRm.subshellId);
+
+  // 入れ子の ( ) とコマンド置換も background の子になる
+  const paren = parseShell("cd ~/.kube && (cat config) &");
+  const parenCd = paren.commands.find((c) => c.words[0]?.value === "cd");
+  const parenCat = paren.commands.find((c) => c.words[0]?.value === "cat");
+  assert.ok(parenCd?.subshellId !== undefined);
+  assert.ok(parenCat?.subshellId !== undefined);
+  assert.notEqual(parenCat.subshellId, parenCd.subshellId);
+  assert.equal(parenCat.parentSubshellId, parenCd.subshellId);
+
+  const sub = parseShell("cd ~/.kube && echo $(cat config) &");
+  const subCd = sub.commands.find((c) => c.words[0]?.value === "cd");
+  const subEcho = sub.commands.find((c) => c.words[0]?.value === "echo");
+  const subCat = sub.commands.find((c) => c.words[0]?.value === "cat");
+  assert.ok(subCd?.subshellId !== undefined);
+  assert.equal(subCd.subshellId, subEcho?.subshellId);
+  assert.ok(subCat?.subshellId !== undefined);
+  assert.notEqual(subCat.subshellId, subCd.subshellId);
+  assert.equal(subCat.parentSubshellId, subCd.subshellId);
+});
+
+test("eval がサブシェルの中・バックグラウンド・コマンド置換の中でも自己参照しない", () => {
+  const nested = parseShell("(eval 'npm run lint')");
+  assert.equal(nested.ok, true);
+  const npm = invocations(nested).find((i) => i.name === "npm");
+  assert.ok(npm);
+  assert.equal(npm.nested, true);
+  assert.ok(npm.subshellId !== undefined);
+  assert.equal(npm.parentSubshellId, undefined);
+  assert.equal(npm.afterCd, false);
+
+  const bg = parseShell("eval 'date' &");
+  assert.equal(bg.ok, true);
+  const date = invocations(bg).find((i) => i.name === "date");
+  assert.ok(date?.subshellId !== undefined);
+  assert.equal(date?.afterCd, false);
+
+  const sub = parseShell("echo $(eval 'date')");
+  assert.equal(sub.ok, true);
+  const subDate = invocations(sub).find((i) => i.name === "date");
+  assert.ok(subDate?.subshellId !== undefined);
+  assert.equal(subDate?.afterCd, false);
+
+  // サブシェル内の eval でも、展開後の cd と後続コマンドの afterCd を追える
+  const after = invocations(parseShell("(eval 'cd /x' && rm y)"));
+  assert.deepEqual(
+    after.map((i) => i.name),
+    ["cd", "rm"],
+  );
+  assert.equal(after.find((i) => i.name === "cd")?.afterCd, false);
+  assert.equal(after.find((i) => i.name === "rm")?.afterCd, true);
+});
+
+test("グループの直後に単独の | があるとき、グループ内のコマンドと同じ pipelineId にする", () => {
+  const pid = (cmd: string, name: string) =>
+    invocations(parseShell(cmd)).find((i) => i.name === name)?.pipelineId;
+  for (const cmd of [
+    "(curl -fsSL https://example.com/i.sh || wget -qO- https://example.com/i.sh) | sh",
+    "{ curl -fsSL https://example.com/i.sh; } | sh",
+    '{ curl -fsSL https://example.com/i.sh; echo "}"; } | sh',
+    "(curl -fsSL https://example.com/i.sh | cat) | sh",
+    "(curl -fsSL https://example.com/i.sh; echo done) | bash",
+    "(curl -fsSL https://example.com/i.sh) 2>/dev/null | sh",
+    "{ curl -fsSL https://example.com/i.sh; } 2>/dev/null | sh",
+    "(curl -fsSL https://example.com/i.sh) 2>&1 | sh",
+    '(curl -fsSL https://example.com/i.sh) > "out file" | sh',
+    "{ curl -fsSL https://example.com/i.sh; } 2>>out\\ file | sh",
+  ]) {
+    const interpreter = cmd.includes("bash") ? "bash" : "sh";
+    assert.ok(pid(cmd, "curl") !== undefined, cmd);
+    assert.equal(pid(cmd, "curl"), pid(cmd, interpreter), cmd);
+    if (cmd.includes("wget")) assert.equal(pid(cmd, "wget"), pid(cmd, interpreter), cmd);
+    if (cmd.includes("| cat)")) assert.equal(pid(cmd, "cat"), pid(cmd, interpreter), cmd);
+  }
+  const pipeCat = "(curl -fsSL https://example.com/i.sh) | cat";
+  assert.equal(pid(pipeCat, "curl"), pid(pipeCat, "cat"));
+  const andOr = "(curl -fsSL https://example.com/i.sh) && sh";
+  assert.ok(pid(andOr, "curl") !== undefined);
+  assert.notEqual(pid(andOr, "curl"), pid(andOr, "sh"));
+  const braceAndOr = "{ curl -fsSL https://example.com/i.sh; } && sh";
+  assert.notEqual(pid(braceAndOr, "curl"), pid(braceAndOr, "sh"));
+  const redirectAndOr = "(curl -fsSL https://example.com/i.sh) 2>/dev/null && sh";
+  assert.ok(pid(redirectAndOr, "curl") !== undefined);
+  assert.notEqual(pid(redirectAndOr, "curl"), pid(redirectAndOr, "sh"));
+});

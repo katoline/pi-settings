@@ -34,7 +34,7 @@
 
 **削除・プロセス（`H/guards/fs.ts`・`paths.ts`）**
 
-- 削除（`rm`・`find -delete`・`rsync --delete` など）は作業ルート（ルート自身は除く）と一時領域の内側だけ。変数で組み立てたパス・`cd` と同じコマンド列・`xargs` 経由は拒否
+- 削除（`rm`・`find -delete`・`rsync --delete` など）は作業ルート（ルート自身は除く）と一時領域の内側だけ。変数で組み立てたパス・`xargs` 経由は拒否し、`cd`・`pushd`・`popd` で移動した後の cwd で判定する
 - `pkill` / `killall` / `fuser -k` は拒否。`kill` は PID（2 以上）と `$(lsof -ti :ポート -sTCP:LISTEN)` だけ
 
 **インストール（`H/guards/install.ts`）**

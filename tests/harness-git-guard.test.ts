@@ -101,6 +101,23 @@ test("-C や -c の前置オプションがあってもサブコマンドを判�
   assert.deepEqual(call?.dirs, ["a", "b"]);
 });
 
+test("前置オプションの値を空白あり・なし・= 付きで読み飛ばしてサブコマンドを得る", () => {
+  const parse = (cmd: string) => {
+    const [i] = inv(cmd);
+    assert.ok(i);
+    return gitSubcommand(i);
+  };
+  const attached = parse("git -C/repo status");
+  assert.equal(attached?.sub, "status");
+  assert.deepEqual(attached?.dirs, ["/repo"]);
+  const root = parse("git -C/ status");
+  assert.equal(root?.sub, "status");
+  assert.deepEqual(root?.dirs, ["/"]);
+  assert.equal(parse("git --super-prefix x status")?.sub, "status");
+  assert.equal(parse("git --config-env a=b status")?.sub, "status");
+  assert.equal(parse("git -C/repo -c user.name=a commit -m x")?.sub, "commit");
+});
+
 test("git branch の削除は、-D と同じく --delete --force・-df も拒否する", () => {
   for (const cmd of [
     "git branch -D old",
@@ -239,6 +256,13 @@ test("git checkout: 既存のファイルやディレクトリを指す位置引
       "block",
     );
     assert.equal((await evaluateBash(`git -C ${repo} checkout src/a.ts`, outside)).kind, "block");
+    // サブディレクトリから `../` で cwd 外の既存ファイルを指定する破棄も拒否する
+    mkdirSync(path.join(repo, "sub"));
+    const atSub = input({ cwd: path.join(repo, "sub") });
+    const outsidePath = await evaluateBash("git checkout ../src/a.ts", atSub);
+    assert.equal(outsidePath.kind, "block");
+    assert.ok((outsidePath as { reason: string }).reason.endsWith(HANDOFF));
+    assert.equal((await evaluateBash("git checkout feat/x", atSub)).kind, "allow");
   } finally {
     rmSync(repo, { recursive: true, force: true });
   }
@@ -604,6 +628,35 @@ test("gh api graphql の本文が見えないときは、mutation ではなく�
     const v = gh(cmd);
     assert.equal(v.kind, "block", cmd);
     assert.ok(v.kind === "block" && v.reason.includes("-f query="), cmd);
+  }
+});
+
+test("空白なしの -C<path> でも、移動先の既定ブランチと秘密ファイルを検査する", async () => {
+  const probe: GitProbe = async (cwd) => ({
+    inRepo: true,
+    repoRoot: cwd,
+    currentBranch: cwd === "/repo/other" ? "main" : "feat/x",
+    defaultBranches: new Set(["main", "master"]),
+  });
+  assert.equal(
+    (
+      await evaluateBash(
+        "git -C/repo/other commit -m x",
+        input({ cwd: "/repo", branch: "feat/x" }),
+        probe,
+      )
+    ).kind,
+    "block",
+  );
+  const other = mkdtempSync(path.join(os.tmpdir(), "harness-git-attached-"));
+  try {
+    writeFileSync(path.join(other, ".env"), "X=1\n");
+    assert.equal(
+      (await evaluateBash(`git -C${other} add -A`, input({ cwd: `${HOME}/Dev/hobby/app` }))).kind,
+      "block",
+    );
+  } finally {
+    rmSync(other, { recursive: true, force: true });
   }
 });
 
