@@ -1,14 +1,14 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
-/** Adds /clear: discard the current conversation and start a fresh session (same as the built-in /new). */
+/** /clear: 会話を空にして新しいセッションを始める（/new と同じ）。 */
 export default function clearExtension(pi: ExtensionAPI): void {
   pi.registerCommand("clear", {
-    description: "Clear the conversation and start a new session (same as /new)",
+    description: "会話を空にして、新しいセッションを始める（/new と同じ）",
     handler: async (_args, ctx) => {
-      // Wait for the running turn to finish before swapping the session.
+      // 実行中のターンが終わってからセッションを切り替える
       await ctx.waitForIdle();
       const result = await ctx.newSession();
-      if (result.cancelled) ctx.ui.notify("/clear was cancelled by an extension.", "warning");
+      if (result.cancelled) ctx.ui.notify("/clear は拡張によって取り消されました。", "warning");
     },
   });
 }

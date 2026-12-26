@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { DONE_MARKER } from "../agent/extensions/harness/output/done-marker.ts";
 import notifyExtension, { type SendFn } from "../agent/extensions/notify/index.ts";
 import {
   firstNonEmptyLine,
@@ -77,11 +78,30 @@ test("本文の抽出: 100 文字を超えたら切って「…」を付ける",
   assert.equal(stopMessage(long), `Pi: ${"あ".repeat(100)}…`);
 });
 
+test("本文の抽出: コードポイント単位で切り、サロゲートペアを壊さない", () => {
+  const boundary = `${"あ".repeat(99)}😀${"い".repeat(20)}`;
+  const cut = truncateLine(boundary);
+  assert.equal(cut, `${"あ".repeat(99)}😀…`);
+  const loneSurrogate = /(?:^|[^\uD800-\uDBFF])[\uDC00-\uDFFF]|[\uD800-\uDBFF](?![\uDC00-\uDFFF])/;
+  assert.equal(loneSurrogate.test(cut), false);
+  assert.equal(stopMessage(boundary), `Pi: ${"あ".repeat(99)}😀…`);
+});
+
 test("本文の抽出: テキストが無ければ既定文にする", () => {
   assert.equal(lastAssistantText([]), undefined);
   assert.equal(lastAssistantText([assistantEntry([thinking()])]), undefined);
   assert.equal(stopMessage(undefined), "Pi: タスクが完了しました");
   assert.equal(stopPayload("/repo", undefined).message, "Pi: タスクが完了しました");
+});
+
+test("完了通知の本文: 先頭が完了の合図なら読み飛ばし、次の空でない行を使う", () => {
+  assert.equal(stopMessage(`${DONE_MARKER}\n\n報告の1行目`), "Pi: 報告の1行目");
+  assert.equal(stopMessage(`\n${DONE_MARKER}\n\n  \n報告`), "Pi: 報告");
+  assert.equal(stopMessage(DONE_MARKER), "Pi: タスクが完了しました");
+  assert.equal(stopMessage(`${DONE_MARKER}\n\n`), "Pi: タスクが完了しました");
+  // firstNonEmptyLine と notificationMessage は変えない
+  assert.equal(firstNonEmptyLine(`${DONE_MARKER}\n\n報告`), DONE_MARKER);
+  assert.equal(notificationMessage(`${DONE_MARKER}\n\n報告`), `Pi: 確認待ち（${DONE_MARKER}）`);
 });
 
 test("完了通知: 中断された settled では送らない", () => {

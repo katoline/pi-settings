@@ -4,11 +4,11 @@ Pi coding agent の個人設定と拡張を置くリポジトリ。このファ�
 
 ## 構成
 
-`agent/` は Pi のエージェントディレクトリ `~/.pi/agent` と同じ構成にし、`~/.pi/agent` 配下からシンボリックリンクで参照している（`extensions/`・`skills/`・`settings.json`）。Pi の設定ファイル・拡張・スキルはここに置き、置き場所は Pi のドキュメントのエージェントディレクトリの規約に合わせる。ここでの変更はリンク経由でそのまま手元の Pi に効く。
+`agent/` は Pi のエージェントディレクトリ `~/.pi/agent` と同じ構成にし、`~/.pi/agent` 配下からシンボリックリンクで参照している（`extensions/`・`skills/`・`agents/`・`settings.json`）。Pi の設定ファイル・拡張・スキルはここに置き、置き場所は Pi のドキュメントのエージェントディレクトリの規約に合わせる。ここでの変更はリンク経由でそのまま手元の Pi に効く。
 
 - `agent/extensions/harness/instructions/main.md`：Pi のグローバル指示（メイン用。サブエージェント用は `subagent.md`）。`harness` 拡張が `<harness>` セクションで差し込み、全ディレクトリでの Pi の作業に効く（`agent/AGENTS.md` は廃止）。Codex・OpenCode Go・Anthropic API のどのモデルでも通じるよう、特定のエージェント製品のツール名やモデル名を前提にしない。このリポジトリ固有の内容は書かず、本ファイルに書く
 - `agent/extensions/<名前>/index.ts`：Pi 拡張（自動で読み込まれる）。追加・削除したら `package.json` の `pi.extensions` を合わせる。判定などの純粋ロジックは別ファイルに分け、`tests/*.test.ts` でテストする（テストは拡張のディレクトリではなく `tests/` に置く）。`harness` 拡張（ガード・固定の指示・完了の合図・モデル選択・サブエージェント・計画と自律ループと検証と独立レビュー・PR・利用状況・要約）は `guards/`・`instructions/`・`output/`・`models/`・`subagent/`・`flow/`・`usage/`・`compaction/`・`lib/` などのサブディレクトリに分けている。`flow/`・`usage/`・`compaction/` はメインだけに登録する（サブエージェントには登録しない）
-- `agent/agents/<役割>.md`：サブエージェントの役割の定義（`harness` 拡張の `subagent` ツールが `~/.pi/agent/agents/` から読む。`name`・`description`・`tools` の先頭部と本文）
+- `agent/agents/<役割>.md`：サブエージェントの役割の定義（`harness` 拡張の `subagent` ツールが `~/.pi/agent/agents/` から読む。`name`・`description`・`tools`・`model`・`backend`・`agy_model` の先頭部と本文）
 - `agent/skills/<名前>/SKILL.md`：Pi のスキル
 - `agent/skills/nix-setup/`：TypeScript プロジェクトの開発環境を生成するスキル（`scripts/setup.mjs` と `templates/`。生成内容は Claude Code 側の nix-setup に合わせる）
 - `scripts/install.sh`：`agent/` を `~/.pi/agent`（`PI_CODING_AGENT_DIR` で変更可）へリンクで配置する（`--dry-run`・冪等・競合は上書きせず exit 1）。リンクの種類を変えたら `docs/setup/linking.md` とテストも直す

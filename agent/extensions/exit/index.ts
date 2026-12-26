@@ -1,11 +1,11 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
-/** Adds /exit as an alias of the built-in /quit. */
+/** /exit: 組み込みの /quit と同じ終了処理を行う別名。 */
 export default function exitExtension(pi: ExtensionAPI): void {
   pi.registerCommand("exit", {
-    description: "Quit pi (same as /quit)",
+    description: "pi を終了する（/quit と同じ）",
     handler: async (_args, ctx) => {
-      // Runs the same shutdown as /quit. While the agent is busy, pi waits until it is idle.
+      // /quit と同じ終了処理。エージェントが実行中なら、pi はアイドルになるまで待つ
       ctx.shutdown();
     },
   });
