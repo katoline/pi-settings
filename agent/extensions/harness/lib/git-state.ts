@@ -12,7 +12,7 @@ const trim = (r: GitExecResult) => (r.code === 0 ? r.stdout.trim() : "");
 
 /**
  * cwd の git の状態を調べる。既定ブランチは、設定の名前（main / master）に、
- * `origin/HEAD` の指す先を加える。マージ済みのリモートブランチは、push の削除を判定するときだけ調べる。
+ * `origin/HEAD` の指す先を加える。
  */
 export async function probeGitState(exec: GitExec, config: HarnessConfig): Promise<GitState> {
   const repoRoot = trim(await exec(["rev-parse", "--show-toplevel"])) || null;

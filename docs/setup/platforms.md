@@ -32,8 +32,9 @@
 
 - Node 22.19 以上（pi の要求）と pi 本体（`npm install -g` など。ガードがグローバルへのインストールを止めるので、導入はユーザーが行う）
 - `nix`（devShell・CI と同じ検証・`nix-setup` スキル）。`direnv` は任意
-- `lsof`：`kill $(lsof -ti :<ポート>)` と `ui-compare` の後始末で使う（Ubuntu では既定で入っていないことがある。`sudo apt install lsof` はユーザーが実行する）
+- `lsof`：`kill $(lsof -ti :<ポート> -sTCP:LISTEN)` と `ui-compare` の後始末で使う（Ubuntu では既定で入っていないことがある。`sudo apt install lsof` はユーザーが実行する）
 - `bash`・`git`・`curl`・`gh`（`gh` は PR まわりで使う）
+- `agy`（Antigravity CLI。planner/reviewer の既定バックエンド）。サインインして `agy -p ...` が使える状態にする。使わないなら `agent/agents/planner.md`・`reviewer.md` から `backend: agy` を外すと、`model` の Opus 5.6（`anthropic/claude-opus-5-6`）で pi の子として動く
 - Chrome か Chromium（`ui-compare`）。無ければ `UI_COMPARE_CHROME` で実行ファイルを指定する
 
 ## 実機で確かめる

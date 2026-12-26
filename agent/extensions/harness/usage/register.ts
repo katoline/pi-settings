@@ -129,7 +129,11 @@ function httpMessage(status: number | "timeout" | "failed"): string {
 /** Codex・Go の利用状況の取得。テストでは外部 API を呼ばないよう差し替える */
 export interface UsageLoaders {
   loadCodex: (ctx: ExtensionContext, signal: AbortSignal) => Promise<ProviderState<UsageWindow[]>>;
-  loadGo: (ctx: ExtensionContext, signal: AbortSignal) => Promise<ProviderState<UsageWindow[]>>;
+  loadGo: (
+    ctx: ExtensionContext,
+    signal: AbortSignal,
+    agentDir: string,
+  ) => Promise<ProviderState<UsageWindow[]>>;
 }
 
 async function loadCodex(
@@ -170,11 +174,12 @@ async function loadCodex(
 async function loadGo(
   ctx: ExtensionContext,
   signal: AbortSignal,
+  agentDir: string,
 ): Promise<ProviderState<UsageWindow[]>> {
   let key = await providerApiKey(ctx, "opencode-go");
   if (!key) key = plainSecret(process.env.OPENCODE_API_KEY);
   if (!key) {
-    const stored = await readJson(join(homedir(), ".pi", "agent", "auth.json"));
+    const stored = await readJson(join(agentDir, "auth.json"));
     const entry = isRecord(stored) ? stored["opencode-go"] : undefined;
     key = isRecord(entry) ? plainSecret(entry.key) : undefined;
   }
@@ -258,6 +263,7 @@ export function registerUsage(
   if (rt.isSubagent) return;
   const load: UsageLoaders = { loadCodex, loadGo, ...loaders };
   let alive = false;
+  let currentCtx: ExtensionContext | undefined;
   let state: UsageState = { ...INITIAL_STATE };
   let timer: ReturnType<typeof setInterval> | undefined;
   const lastFetch: Record<ProviderName, number> = { codex: 0, go: 0 };
@@ -332,7 +338,7 @@ export function registerUsage(
     };
 
     schedule("codex", FAST_REFRESH_MS, load.loadCodex);
-    schedule("go", FAST_REFRESH_MS, load.loadGo);
+    schedule("go", FAST_REFRESH_MS, (ctx, signal) => load.loadGo(ctx, signal, rt.agentDir));
     await Promise.all(jobs);
   };
 
@@ -346,14 +352,17 @@ export function registerUsage(
   };
 
   pi.on("session_start", (_event, ctx) => {
+    currentCtx = ctx;
+    // 前のセッションのタイマーと取得を止めてから、新しいセッションの状態で作り直す
+    stop();
     alive = true;
     state = { ...INITIAL_STATE };
     lastFetch.codex = 0;
     lastFetch.go = 0;
     render(ctx);
     refresh(ctx, true).catch(() => {});
-    timer ??= setInterval(() => {
-      refresh(ctx, false).catch(() => {});
+    timer = setInterval(() => {
+      if (currentCtx) refresh(currentCtx, false).catch(() => {});
     }, FAST_REFRESH_MS);
   });
 
@@ -373,6 +382,7 @@ export function registerUsage(
 
   pi.on("session_shutdown", (_event, ctx) => {
     alive = false;
+    currentCtx = undefined;
     stop();
     ctx.ui.setStatus(STATUS_KEY, undefined);
   });

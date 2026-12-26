@@ -23,6 +23,8 @@ export interface PlanItem {
   kind: ItemKind;
   /** 挙動に関わる変更で、独立レビューが必要 */
   review: boolean;
+  /** マージの項目なら true（計画の最後に置く。完了ゲートでは進行中でも残件に数えない） */
+  merge?: boolean;
   status: ItemStatus;
   /** 検証・レビューで差し戻された回数 */
   cycles: number;
@@ -50,6 +52,8 @@ export interface ReviewRecord {
   undetermined?: boolean;
   fingerprint: string;
   summary: string;
+  /** 却下のときの、指摘の先頭(最大 8000 文字)。再レビューで reviewer に渡す。以前の記録には無い */
+  feedback?: string;
 }
 
 export interface PrRecord {
@@ -96,6 +100,8 @@ export interface ItemInput {
   acceptance: string;
   kind?: ItemKind;
   review?: boolean;
+  /** マージの項目なら true。計画の最後の 1 項目だけ許可する */
+  merge?: boolean;
 }
 
 export type Result<T> = { ok: true; value: T } | { ok: false; error: string };
@@ -104,6 +110,12 @@ const fail = <T>(error: string): Result<T> => ({ ok: false, error });
 export function proposePlan(goal: string, inputs: readonly ItemInput[], now: number): Result<Plan> {
   if (!goal.trim()) return fail("目的(goal)が空です。");
   if (inputs.length === 0) return fail("項目が 1 つもありません。");
+  const mergeIndexes = inputs
+    .map((input, i) => (input.merge === true ? i : -1))
+    .filter((i) => i >= 0);
+  if (mergeIndexes.length > 1) return fail("merge: true は 1 項目だけに付けてください。");
+  if (mergeIndexes.length === 1 && mergeIndexes[0] !== inputs.length - 1)
+    return fail("merge: true は計画の最後の項目だけに付けられます。");
   const seen = new Set<string>();
   const items: PlanItem[] = [];
   for (const input of inputs) {
@@ -121,6 +133,7 @@ export function proposePlan(goal: string, inputs: readonly ItemInput[], now: num
       acceptance: input.acceptance.trim(),
       kind: input.kind ?? "change",
       review: input.review ?? false,
+      ...(input.merge === true ? { merge: true } : {}),
       status: "pending",
       cycles: 0,
     });
@@ -143,6 +156,38 @@ export function proposePlan(goal: string, inputs: readonly ItemInput[], now: num
       prs: [],
     },
   };
+}
+
+/** 確定した計画に、あとから見つけた作業の項目を足す。計画全体は置き換えない */
+export function addItem(plan: Plan, input: ItemInput): Result<Plan> {
+  if (!plan.confirmed)
+    return fail("計画がまだ確定していません。plan_propose で、ユーザーの確認を得てください。");
+  const id = input.id.trim();
+  if (!id) return fail("項目の id が空です。");
+  if (plan.items.some((i) => i.id === id)) return fail(`項目の id が重複しています: ${id}`);
+  if (!input.title.trim()) return fail(`項目 ${id} の題名が空です。`);
+  if (!input.acceptance.trim()) {
+    return fail(`項目 ${id} の完了条件(acceptance)が空です。確認できる形で書いてください。`);
+  }
+  const next = clonePlan(plan);
+  const mergeIndex = next.items.findIndex((i) => i.merge === true);
+  if (input.merge === true && mergeIndex >= 0)
+    return fail("マージの項目は 1 つだけです。既存のマージの項目があります。");
+  const item: PlanItem = {
+    id,
+    title: input.title.trim(),
+    acceptance: input.acceptance.trim(),
+    kind: input.kind ?? "change",
+    review: input.review ?? false,
+    ...(input.merge === true ? { merge: true } : {}),
+    status: "pending",
+    cycles: 0,
+  };
+  // マージの項目は計画の最後に保つため、その直前に挿入する
+  if (mergeIndex >= 0) next.items.splice(mergeIndex, 0, item);
+  else next.items.push(item);
+  next.reported = false;
+  return { ok: true, value: next };
 }
 
 export const clonePlan = (plan: Plan): Plan => structuredClone(plan);
@@ -219,7 +264,7 @@ export function updateItem(
   if (update.status === "deferred") {
     if (!update.reason.trim())
       return fail(
-        "保留の理由(reason)を書いてください。ユーザーにしかできないことだけを保留にできます。",
+        "保留の理由(reason)を書いてください。ユーザーにしかできないこと、自分の変更と関係ない既存の失敗で検証が通らないこと、レビューが判定できないこと、cwd が git リポジトリの外で独立レビューできないことが対象です。",
       );
     item.status = "deferred";
     item.reason = update.reason.trim();
@@ -238,7 +283,11 @@ export function updateItem(
         "検証が未実行です。harness_verify を実行してください(検証コマンドがなければ「未検証」として記録されます)。",
       );
     if (!v.ok)
-      return fail("直近の検証が失敗しています。直して、harness_verify をやり直してください。");
+      return fail(
+        v.aborted
+          ? "直近の検証は中断されています。harness_verify をやり直してください。"
+          : "直近の検証が失敗しています。直して、harness_verify をやり直してください。",
+      );
     if (v.fingerprint !== gates.fingerprint) {
       return fail("最後の検証のあとに、変更がありました。harness_verify をやり直してください。");
     }
@@ -250,12 +299,13 @@ export function updateItem(
       return fail("直近のレビューは承認されていません。指摘を直して、再レビューを受けてください。");
     if (r.fingerprint !== gates.fingerprint) {
       return fail(
-        "最後のレビューのあとに、変更がありました。直した差分を、再レビューしてください。",
+        "最後のレビューのあとに、変更がありました。harness_review をやり直してください(直した内容や直さない理由は notes に書けます)。",
       );
     }
   }
   item.status = "done";
   item.evidence = update.evidence.trim();
+  next.reported = false;
   return { ok: true, value: next };
 }
 
@@ -303,7 +353,7 @@ export function recordReview(plan: Plan, r: ReviewRecord): Plan {
 }
 export function recordPr(plan: Plan, pr: PrRecord): Plan {
   const next = clonePlan(plan);
-  const i = next.prs.findIndex((p) => p.number === pr.number);
+  const i = next.prs.findIndex((p) => p.url === pr.url);
   if (i >= 0) next.prs[i] = pr;
   else next.prs.push(pr);
   return next;
@@ -315,12 +365,13 @@ export function pausePlan(plan: Plan, reason: string): Plan {
   next.pausedReason = reason;
   return next;
 }
-/** 再開する。上限で止めた計画がすぐ止まり直さないよう、継続の回数・経過時間の起点・無進捗の数を戻す */
+/** 再開する。上限で止めた計画がすぐ止まり直さないよう、継続の回数・経過時間の起点・無進捗の数・進捗の指紋を戻す */
 export function resumePlan(plan: Plan, now: number): Plan {
   const next = clonePlan(plan);
   next.paused = false;
   delete next.pausedReason;
   next.noProgress = 0;
+  next.progressKey = "";
   next.continuations = 0;
   next.startedAt = now;
   return next;
@@ -342,7 +393,13 @@ export function renderChecklist(plan: Plan): string {
         : i.cycles > 0
           ? `(差し戻し ${i.cycles} 回)`
           : "";
-    return `- ${mark[i.status]} ${i.id}: ${i.title}${extra}\n    完了条件: ${i.acceptance}`;
+    const tags = [
+      i.kind === "change" ? "検証" : null,
+      i.review ? "レビュー" : null,
+      i.merge ? "マージ" : null,
+    ].filter((t): t is string => t !== null);
+    const suffix = tags.length > 0 ? ` [${tags.join("・")}]` : "";
+    return `- ${mark[i.status]} ${i.id}: ${i.title}${extra}${suffix}\n    完了条件: ${i.acceptance}`;
   });
-  return `目的: ${plan.goal}\n\n${lines.join("\n")}\n\n凡例: [ ] 未着手 / [~] 進行中 / [x] 完了 / [!] 未完了 / [-] 保留(ユーザーの対応待ち)`;
+  return `目的: ${plan.goal}\n\n${lines.join("\n")}\n\n凡例: [ ] 未着手 / [~] 進行中 / [x] 完了 / [!] 未完了 / [-] 保留`;
 }

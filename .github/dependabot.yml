@@ -12,6 +12,9 @@ updates:
     # pi 本体は更新が速く、拡張が依存する API が変わりうるので自動では上げず、手動で更新する
     ignore:
       - dependency-name: "@earendil-works/*"
+      # Node 22 系に合わせているので、@types/node のメジャー更新は自動では上げない
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
     groups:
       npm:
         patterns: ["*"]

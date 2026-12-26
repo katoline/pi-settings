@@ -32,7 +32,10 @@ export interface SubagentTask {
 export const describeAgents = (agents: AgentDef[]): string =>
   agents.length
     ? agents
-        .map((a) => `${a.name}(${a.description}${isReadOnlyAgent(a) ? "" : "。書き込み可"})`)
+        .map((a) => {
+          const alreadyNoted = isReadOnlyAgent(a) || a.description.includes("書き込み可");
+          return `${a.name}(${a.description}${alreadyNoted ? "" : "。書き込み可"})`;
+        })
         .join("、")
     : "(役割の定義がありません)";
 
@@ -44,7 +47,7 @@ export type RunOutcome =
  * サブエージェントの依頼を実行する。`subagent` ツールと、`harness_review`（reviewer を起動する）が共有する。
  * 起動した件数と費用は `rt` に積む（再開時は、セッションの枝に残る結果から数え直す）。
  * 子の使用量は、`pi.appendUsage()` でセッションの usage エントリにも記録する（pi 本体のフッターと
- * `/session` に、子の分が入る。`usage` 拡張の Anthropic の額も、このエントリから数える）。
+ * `/session` に、子の分が入る。`harness/usage/` の Anthropic の額も、このエントリから数える）。
  */
 export async function runSubagentTasks(
   pi: ExtensionAPI,
@@ -94,8 +97,9 @@ export async function runSubagentTasks(
             title: t.title,
             model: rt.subagentModel,
           });
-        const roleFile = path.join(tmp, `${i}-${agent.name}.md`);
-        writeFileSync(roleFile, agent.instructions, { mode: 0o600 });
+        // agy には役割の指示をプロンプトへ直接埋め込むので、役割ファイルは作らない
+        const roleFile = agy ? null : path.join(tmp, `${i}-${agent.name}.md`);
+        if (roleFile) writeFileSync(roleFile, agent.instructions, { mode: 0o600 });
         const start = startLine(model, t.title);
         running.set(i, start);
         showWidget();

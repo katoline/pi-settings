@@ -12,7 +12,7 @@ export const PR_MERGE = "harness_pr_merge";
  * - `harness_pr_merge`: ユーザーの直近の入力がマージを依頼しているときだけ出す
  *
  * 出し入れを別々の場所で `setActiveTools` すると、一方が相手の変更を上書きして消してしまう。
- * そのため、今のツール一覧から「管理対象のうち不要なもの」を外し、「必要で無いもの」を足す形で、
+ * そのため、今のツール一覧から「管理対象のうち不要なもの」を外し、「必要なもの」を足す形で、
  * ここだけが組み立てる。管理対象以外のツールはそのまま残す。サブエージェントでは何もしない。
  */
 export function syncActiveTools(pi: ExtensionAPI, rt: Runtime): void {

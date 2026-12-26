@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import type { ExtensionAPI, UsageRecord } from "@earendil-works/pi-coding-agent";
+import { parseVerdict } from "../agent/extensions/harness/flow/review.ts";
 import {
   isReadOnlyAgent,
   loadAgents,
@@ -20,6 +21,7 @@ import {
   hasSuccessfulWrite,
   isFailed,
   mapWithConcurrency,
+  OUTPUT_CAP,
   runChild,
   runScheduled,
   subagentTotals,
@@ -32,6 +34,7 @@ import {
   startLine,
 } from "../agent/extensions/harness/subagent/format.ts";
 import { registerSubagent } from "../agent/extensions/harness/subagent/register.ts";
+import { describeAgents } from "../agent/extensions/harness/subagent/run.ts";
 import { runtime } from "./harness-helpers.ts";
 
 const agent = { name: "worker", description: "実装", instructions: "指示" };
@@ -383,11 +386,102 @@ test("子プロセスを実行して、報告・使用量・環境変数を受�
   assert.equal(isFailed(r), false);
 });
 
+test("子プロセス: UTF-8 の出力がマルチバイト文字の途中で分割されても欠けない", async () => {
+  const json = `${JSON.stringify({
+    type: "message_end",
+    message: {
+      role: "assistant",
+      content: [{ type: "text", text: "日本語の報告テスト" }],
+      usage: { input: 1, output: 1, cost: { total: 0.01 } },
+      stopReason: "stop",
+    },
+  })}\n`;
+  const stderr = "エラー: 失敗\n";
+  const invocation = fakeChild(`
+    const out = Buffer.from(${JSON.stringify(json)}, "utf8");
+    const err = Buffer.from(${JSON.stringify(stderr)}, "utf8");
+    const oi = out.indexOf(Buffer.from("日"));
+    const ei = err.indexOf(Buffer.from("失"));
+    process.stdout.write(out.subarray(0, oi + 1));
+    process.stderr.write(err.subarray(0, ei + 1));
+    setTimeout(() => {
+      process.stdout.write(out.subarray(oi + 1));
+      process.stderr.write(err.subarray(ei + 1));
+    }, 30);
+  `);
+  const r = await runChild(spec({ cwd: tmp }), { invocation, timeoutMs: 10_000 });
+  assert.equal(r.output, "日本語の報告テスト");
+  assert.equal(r.stderr, "エラー: 失敗\n");
+});
+
+test("子プロセス: 出力の上限は UTF-8 の 50KB で、絵文字や日本語の途中で切らない", async () => {
+  const invocation = fakeChild(`
+    const text = "😀あ".repeat(12000);
+    console.log(JSON.stringify({
+      type: "message_end",
+      message: { role: "assistant", content: [{ type: "text", text }], usage: { input: 1, output: 1 }, stopReason: "stop" },
+    }));
+  `);
+  const r = await runChild(spec({ cwd: tmp }), { invocation, timeoutMs: 10_000 });
+  assert.ok(Buffer.byteLength(r.output, "utf8") <= OUTPUT_CAP);
+  assert.ok(!r.output.includes("\uFFFD"));
+  assert.ok(r.output.startsWith("😀あ")); // 1 行の長い出力でも先頭の本文を捨てない
+  assert.match(r.output, /出力が上限\(50KB=51200 バイト\)を超えたため、途中で切りました/);
+});
+
+test("子プロセス: 末尾の行が長大でも、先頭の本文を残して上限に収める", async () => {
+  const invocation = fakeChild(`
+    const text = ${JSON.stringify("先頭の報告\n")} + "x".repeat(60000);
+    console.log(JSON.stringify({
+      type: "message_end",
+      message: { role: "assistant", content: [{ type: "text", text }], usage: { input: 1, output: 1 }, stopReason: "stop" },
+    }));
+  `);
+  const r = await runChild(spec({ cwd: tmp }), { invocation, timeoutMs: 10_000 });
+  assert.ok(Buffer.byteLength(r.output, "utf8") <= OUTPUT_CAP);
+  assert.ok(r.output.startsWith("先頭の報告"));
+  assert.match(r.output, /出力が上限\(50KB=51200 バイト\)を超えたため、途中で切りました/);
+});
+
+test("子プロセス: 出力が上限を超えても末尾の判定マーカーを残す", async () => {
+  for (const [marker, verdict] of [
+    ["<approved/>", "approved"],
+    ["<disapproved/>", "disapproved"],
+  ] as const) {
+    const text = `${"あ".repeat(20000)}\n${marker}`;
+    const invocation = fakeChild(`
+      console.log(JSON.stringify({
+        type: "message_end",
+        message: { role: "assistant", content: [{ type: "text", text: ${JSON.stringify(text)} }], usage: { input: 1, output: 1 }, stopReason: "stop" },
+      }));
+    `);
+    const r = await runChild(spec({ cwd: tmp }), { invocation, timeoutMs: 10_000 });
+    assert.ok(Buffer.byteLength(r.output, "utf8") <= OUTPUT_CAP, marker);
+    assert.ok(!r.output.includes("\uFFFD"), marker);
+    assert.equal(
+      r.output
+        .split("\n")
+        .map((l) => l.trim())
+        .filter(Boolean)
+        .at(-1),
+      marker,
+    );
+    assert.equal(parseVerdict(r.output), verdict, marker);
+  }
+});
+
 test("子プロセスが失敗したら、失敗として返す", async () => {
   const invocation = fakeChild("console.error('boom'); process.exit(3);");
   const r = await runChild(spec({ cwd: tmp }), { invocation, timeoutMs: 10_000 });
   assert.equal(r.exitCode, 3);
   assert.match(r.stderr, /boom/);
+  assert.equal(isFailed(r), true);
+});
+
+test("子プロセスがシグナルで終わったら、失敗として返す", async () => {
+  const invocation = fakeChild('process.kill(process.pid, "SIGTERM");');
+  const r = await runChild(spec({ cwd: tmp }), { invocation, timeoutMs: 10_000 });
+  assert.notEqual(r.exitCode, 0);
   assert.equal(isFailed(r), true);
 });
 
@@ -436,11 +530,61 @@ test("agy の子: モデルは agy_model → model → 依頼のモデルの順�
   assert.equal(bySpec.model, "agy/opencode-go/deepseek-v4.1-flash");
 });
 
+test("agy の子: UTF-8 の出力がマルチバイト文字の途中で分割されても欠けない", async () => {
+  const text = "調査の結果です。日本語。\n";
+  const invocation = fakeChild(`
+    const out = Buffer.from(${JSON.stringify(text)}, "utf8");
+    const idx = out.indexOf(Buffer.from("調"));
+    const split = idx + 1;
+    process.stdout.write(out.subarray(0, split));
+    setTimeout(() => process.stdout.write(out.subarray(split)), 30);
+  `);
+  const r = await runAgyChild(spec({ cwd: tmp }), { invocation, timeoutMs: 10_000 });
+  assert.equal(r.output, "調査の結果です。日本語。");
+});
+
+test("agy の子: 出力の上限は UTF-8 の 50KB で、絵文字や日本語の途中で切らない", async () => {
+  const invocation = fakeChild('process.stdout.write("😀あ".repeat(12000));');
+  const r = await runAgyChild(spec({ cwd: tmp }), { invocation, timeoutMs: 10_000 });
+  assert.ok(Buffer.byteLength(r.output, "utf8") <= OUTPUT_CAP);
+  assert.ok(!r.output.includes("\uFFFD"));
+  assert.match(r.output, /出力が上限\(50KB=51200 バイト\)を超えたため、途中で切りました/);
+});
+
+test("agy の子: 出力が上限を超えても末尾の判定マーカーを残す", async () => {
+  for (const [marker, verdict] of [
+    ["<approved/>", "approved"],
+    ["<disapproved/>", "disapproved"],
+  ] as const) {
+    const text = `${"あ".repeat(20000)}\n${marker}`;
+    const invocation = fakeChild(`process.stdout.write(${JSON.stringify(text)});`);
+    const r = await runAgyChild(spec({ cwd: tmp }), { invocation, timeoutMs: 10_000 });
+    assert.ok(Buffer.byteLength(r.output, "utf8") <= OUTPUT_CAP, marker);
+    assert.ok(!r.output.includes("\uFFFD"), marker);
+    assert.equal(
+      r.output
+        .split("\n")
+        .map((l) => l.trim())
+        .filter(Boolean)
+        .at(-1),
+      marker,
+    );
+    assert.equal(parseVerdict(r.output), verdict, marker);
+  }
+});
+
 test("agy の子: 失敗したら、終了コードと stderr を返す", async () => {
   const invocation = fakeChild("console.error('agy boom'); process.exit(2);");
   const r = await runAgyChild(spec({ cwd: tmp }), { invocation, timeoutMs: 10_000 });
   assert.equal(r.exitCode, 2);
   assert.match(r.stderr, /agy boom/);
+  assert.equal(isFailed(r), true);
+});
+
+test("agy の子: シグナルで終わったら、失敗として返す", async () => {
+  const invocation = fakeChild('process.kill(process.pid, "SIGTERM");');
+  const r = await runAgyChild(spec({ cwd: tmp }), { invocation, timeoutMs: 10_000 });
+  assert.notEqual(r.exitCode, 0);
   assert.equal(isFailed(r), true);
 });
 
@@ -617,6 +761,35 @@ test("subagent ツール: 子では登録しない。cwd の引数は無く、�
   assert.match(tool?.description ?? "", /同じファイルを編集させる複数の依頼を渡さない/);
   assert.match(tool?.description ?? "", /worker\(実装。書き込み可\)/);
   assert.match(tool?.description ?? "", /scout\(調査\)/);
+  assert.match(
+    tool?.description ?? "",
+    /報告は役割ごとの形で返る（worker は変更ファイル \/ 検証と結果 \/ 未解決点）/,
+  );
+});
+
+test("describeAgents: description に「書き込み可」があれば重ねて付けない", () => {
+  assert.equal(
+    describeAgents([
+      { name: "worker", description: "実装。1 つの変更を行う(書き込み可)", instructions: "" },
+    ]),
+    "worker(実装。1 つの変更を行う(書き込み可))",
+  );
+  assert.equal(
+    describeAgents([{ name: "worker", description: "実装", instructions: "" }]),
+    "worker(実装。書き込み可)",
+  );
+  assert.equal(
+    describeAgents([
+      { name: "scout", description: "調査", tools: ["read", "grep"], instructions: "" },
+    ]),
+    "scout(調査)",
+  );
+  // 同梱の worker.md の説明の重複が無い
+  const bundled = describeAgents(
+    loadAgents(path.join(import.meta.dirname, "..", "agent", "agents")),
+  );
+  assert.match(bundled, /worker\([^)]*書き込み可[^)]*\)/);
+  assert.doesNotMatch(bundled, /書き込み可。書き込み可/);
 });
 
 test("subagent ツール: backend: agy の役割は agy を起動し、モデルを agy/<id> で表示する", async () => {

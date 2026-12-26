@@ -4,6 +4,8 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { decideContinuation, progressKey } from "../agent/extensions/harness/flow/loop.ts";
 import {
   addDecision,
+  addItem,
+  type ItemInput,
   isActive,
   isComplete,
   nextItem,
@@ -27,7 +29,7 @@ const T0 = 1_000_000;
 const limits = config.flow;
 
 function confirmed(
-  items = [
+  items: readonly ItemInput[] = [
     { id: "a", title: "A", acceptance: "テストが通る" },
     { id: "b", title: "B", acceptance: "README に書く", kind: "task" as const },
   ],
@@ -65,11 +67,148 @@ test("計画の提案: 空の目的・項目・id の重複・完了条件なし
   assert.equal(ok.value.items[0]?.kind, "change");
 });
 
+test("計画の提案: merge は最後の 1 項目だけ許可し、複数・途中は拒否する", () => {
+  const items = [
+    { id: "a", title: "A", acceptance: "x" },
+    { id: "merge", title: "マージする", acceptance: "マージ済み", merge: true },
+  ];
+  const ok = proposePlan("g", items, T0);
+  assert.ok(ok.ok);
+  assert.equal(ok.value.items.at(-1)?.merge, true);
+  assert.equal(ok.value.items[0]?.merge, undefined);
+
+  // merge: false / 未指定は保存しない
+  const notFlagged = proposePlan(
+    "g",
+    [
+      { id: "a", title: "A", acceptance: "x", merge: false },
+      { id: "b", title: "B", acceptance: "y" },
+    ],
+    T0,
+  );
+  assert.ok(notFlagged.ok);
+  assert.equal("merge" in (notFlagged.value.items[0] as object), false);
+  assert.equal("merge" in (notFlagged.value.items[1] as object), false);
+
+  // 途中の項目は拒否する
+  const middle = proposePlan(
+    "g",
+    [
+      { id: "a", title: "A", acceptance: "x", merge: true },
+      { id: "b", title: "B", acceptance: "y" },
+    ],
+    T0,
+  );
+  assert.equal(middle.ok, false);
+  if (!middle.ok) assert.match(middle.error, /最後の項目/);
+
+  // 複数は拒否する
+  const multiple = proposePlan(
+    "g",
+    [
+      { id: "a", title: "A", acceptance: "x", merge: true },
+      { id: "b", title: "B", acceptance: "y", merge: true },
+    ],
+    T0,
+  );
+  assert.equal(multiple.ok, false);
+  if (!multiple.ok) assert.match(multiple.error, /1 項目だけ/);
+});
+
 test("確定前は、項目を更新できない", () => {
   const r = proposePlan("g", [{ id: "a", title: "A", acceptance: "x" }], T0);
   assert.ok(r.ok);
   const u = updateItem(r.value, "a", { status: "in_progress" }, gates());
   assert.equal(u.ok, false);
+});
+
+test("addItem: 確定後に項目を足せる。未確定・空・重複を拒否し、reported を戻す", () => {
+  const unconfirmed = proposePlan("g", [{ id: "a", title: "A", acceptance: "x" }], T0);
+  assert.ok(unconfirmed.ok);
+  assert.equal(addItem(unconfirmed.value, { id: "b", title: "B", acceptance: "y" }).ok, false);
+
+  const p = { ...confirmed(), reported: true };
+  assert.equal(addItem(p, { id: "  ", title: "B", acceptance: "y" }).ok, false);
+  assert.equal(addItem(p, { id: "a", title: "B", acceptance: "y" }).ok, false);
+  assert.equal(addItem(p, { id: "x", title: "  ", acceptance: "y" }).ok, false);
+  assert.equal(addItem(p, { id: "y", title: "B", acceptance: " " }).ok, false);
+
+  const added = addItem(p, {
+    id: " c ",
+    title: " C ",
+    acceptance: " 確認する ",
+  });
+  assert.ok(added.ok);
+  assert.equal(added.value.reported, false);
+  assert.equal(added.value.items.length, 3);
+  assert.deepEqual(added.value.items.at(-1), {
+    id: "c",
+    title: "C",
+    acceptance: "確認する",
+    kind: "change",
+    review: false,
+    status: "pending",
+    cycles: 0,
+  });
+  const withOptions = addItem(p, {
+    id: "d",
+    title: "D",
+    acceptance: "x",
+    kind: "task",
+    review: true,
+  });
+  assert.ok(withOptions.ok);
+  assert.equal(withOptions.value.items.at(-1)?.kind, "task");
+  assert.equal(withOptions.value.items.at(-1)?.review, true);
+  assert.equal(p.items.length, 2, "元の計画は変えない");
+});
+
+test("addItem: マージの項目があるときは、その直前に挿入する", () => {
+  const p = confirmed([
+    { id: "a", title: "A", acceptance: "x" },
+    { id: "pr", title: "PR を作る", acceptance: "x", kind: "task" },
+    {
+      id: "merge",
+      title: "マージする",
+      acceptance: "マージ済み",
+      kind: "task",
+      merge: true,
+    },
+  ]);
+  const added = addItem(p, { id: "c", title: "C", acceptance: "x" });
+  assert.ok(added.ok);
+  assert.deepEqual(
+    added.value.items.map((i) => i.id),
+    ["a", "pr", "c", "merge"],
+  );
+  assert.equal(added.value.items.at(-1)?.merge, true);
+});
+
+test("recordPr: URL で探す。同じ番号でも URL が違えば別の PR として残す", () => {
+  const p = confirmed();
+  const first = recordPr(p, {
+    number: 7,
+    url: "https://example.com/pr/7",
+    title: "A",
+    merged: false,
+  });
+  const second = recordPr(first, {
+    number: 7,
+    url: "https://example.com/other/7",
+    title: "B",
+    merged: false,
+  });
+  assert.equal(second.prs.length, 2);
+  const updated = recordPr(second, {
+    number: 7,
+    url: "https://example.com/pr/7",
+    title: "A2",
+    merged: true,
+  });
+  assert.equal(updated.prs.length, 2);
+  assert.equal(updated.prs[0]?.title, "A2");
+  assert.equal(updated.prs[0]?.merged, true);
+  assert.equal(updated.prs[1]?.title, "B");
 });
 
 test("完了には根拠が要る", () => {
@@ -106,14 +245,24 @@ test("レビューが必要な項目は、承認され、かつ最後の変更�
   p = recordReview(p, { approved: false, fingerprint: "fp1", summary: "却下" });
   assert.equal(updateItem(p, "a", { status: "done", evidence: "x" }, gates()).ok, false);
   p = recordReview(p, { approved: true, fingerprint: "fp0", summary: "承認(古い)" });
-  assert.equal(updateItem(p, "a", { status: "done", evidence: "x" }, gates()).ok, false); // 変更後に再レビューが要る
+  const staleReview = updateItem(p, "a", { status: "done", evidence: "x" }, gates()); // 変更後に再レビューが要る
+  assert.equal(staleReview.ok, false);
+  if (!staleReview.ok) {
+    assert.match(staleReview.error, /harness_review をやり直してください/);
+    assert.match(staleReview.error, /notes に書けます/);
+  }
   p = recordReview(p, { approved: true, fingerprint: "fp1", summary: "承認" });
   assert.equal(okUpdate(p, "a", { status: "done", evidence: "x" }).items[0]?.status, "done");
 });
 
 test("保留は、理由が要る。完了・未完了として確定した項目は、変えられない", () => {
   const p = confirmed();
-  assert.equal(updateItem(p, "a", { status: "deferred", reason: "" }, gates()).ok, false);
+  const noReason = updateItem(p, "a", { status: "deferred", reason: "" }, gates());
+  assert.equal(noReason.ok, false);
+  if (!noReason.ok) {
+    assert.match(noReason.error, /レビューが判定できない/);
+    assert.match(noReason.error, /git リポジトリの外/);
+  }
   const d = okUpdate(p, "a", { status: "deferred", reason: "sudo が必要" });
   assert.equal(d.items[0]?.status, "deferred");
   const done = okUpdate(p, "b", { status: "done", evidence: "x" });
@@ -237,6 +386,9 @@ test("継続: 未完了の項目があれば、継続を要求し、メッセー
     assert.equal(d.plan.continuations, 1);
     assert.match(d.message, /次に取り組む項目: a/);
     assert.match(d.message, /ユーザーに質問せずに/);
+    assert.match(d.message, /計画の最後に置き、merge: true を付ける/);
+    assert.match(d.message, /進行中で数えないのは merge: true の項目だけ/);
+    assert.doesNotMatch(d.message, /計画の最後の項目だけ/);
   }
 });
 
@@ -279,14 +431,16 @@ test("進捗の指紋は、状態が変わると変わる", () => {
   assert.equal(progressKey(p), progressKey(addDecision(p, "メモ")));
 });
 
-test("再開すると、一時停止・無進捗の数・継続の回数・経過時間の起点が戻る（上限で止めた計画がすぐ止まり直さない）", () => {
+test("再開すると、一時停止・無進捗の数・進捗の指紋・継続の回数・経過時間の起点が戻る（上限で止めた計画がすぐ止まり直さない）", () => {
   const stopped = {
     ...pausePlan(confirmed(), "上限"),
+    progressKey: "old-progress",
     noProgress: 2,
     continuations: limits.maxContinuations,
   };
   const p = resumePlan(stopped, T0 + 999 * 60_000);
   assert.equal(p.paused, false);
+  assert.equal(p.progressKey, "");
   assert.equal(p.noProgress, 0);
   assert.equal(p.continuations, 0);
   assert.equal(p.startedAt, T0 + 999 * 60_000);
@@ -294,11 +448,49 @@ test("再開すると、一時停止・無進捗の数・継続の回数・経�
   assert.equal(p.pausedReason, undefined);
 });
 
+test("進捗なしの上限で止まった計画を再開した直後は、同じ状態でも無進捗で止まらない（maxNoProgress=1 を含む）", () => {
+  for (const l of [limits, { ...limits, maxNoProgress: 1 }]) {
+    let p = confirmed();
+    let d = decide(p, { limits: l });
+    while (d.continue) {
+      p = d.plan;
+      d = decide(p, { limits: l });
+    }
+    assert.equal(d.reason, "limit");
+    if (d.reason !== "limit") continue;
+    assert.equal(d.plan.paused, true);
+    assert.notEqual(d.plan.progressKey, "");
+    const resumed = resumePlan(d.plan, T0 + 60_000);
+    assert.equal(resumed.progressKey, "");
+    assert.equal(resumed.noProgress, 0);
+    const again = decide(resumed, { limits: l, now: T0 + 60_000 });
+    assert.equal(again.continue, true);
+  }
+});
+
 test("チェックリストの表示", () => {
   const text = renderChecklist(okUpdate(confirmed(), "a", { status: "in_progress" }));
   assert.match(text, /\[~\] a: A/);
   assert.match(text, /\[ \] b: B/);
   assert.match(text, /完了条件: テストが通る/);
+  assert.match(text, /凡例: .*\[-\] 保留$/);
+  assert.doesNotMatch(text, /ユーザーの対応待ち/);
+});
+
+test("チェックリストの表示: kind・review・merge の印を行末に付ける", () => {
+  const p = confirmed([
+    { id: "c", title: "コード", acceptance: "x" },
+    { id: "r", title: "レビューあり", acceptance: "x", review: true },
+    { id: "t", title: "作業", acceptance: "x", kind: "task" },
+    { id: "rt", title: "task レビュー", acceptance: "x", kind: "task", review: true },
+    { id: "m", title: "マージ", acceptance: "x", kind: "task", merge: true },
+  ]);
+  const text = renderChecklist(p);
+  assert.match(text, /- \[ \] c: コード \[検証\]/);
+  assert.match(text, /- \[ \] r: レビューあり \[検証・レビュー\]/);
+  assert.match(text, /- \[ \] t: 作業$/m);
+  assert.match(text, /- \[ \] rt: task レビュー \[レビュー\]/);
+  assert.match(text, /- \[ \] m: マージ \[マージ\]/);
 });
 
 test("完了報告: 要件ごとの結果・検証・レビュー・PR・判断・保留を、固定の形で出す", () => {
@@ -410,6 +602,7 @@ test("registerFlow: メインには計画・検証・レビューのツールと
     "ask_user",
     "plan_propose",
     "plan_update",
+    "plan_add_item",
     "plan_note",
     "plan_status",
     "plan_report",

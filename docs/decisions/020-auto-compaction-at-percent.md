@@ -20,7 +20,7 @@ pi の自動コンパクションは、文脈のトークン数が `contextWindo
 ハーネスの拡張が `agent_before_settle`（実行の区切り）で `ctx.getContextUsage().percent` を見て、`harness.json` の `autoCompactPercent`（既定 50）以上なら、日本語の要約を作って `compaction` エントリとして会話に差し込む。
 
 - 要約の本文・ハーネスの記録・ファイルの一覧は、`/compact` の経路（`session_before_compact`）と同じものを使う（`compaction/summarize.ts` に共通化）
-- 切り取り位置は、前回の要約より後ろの、ターンの先頭（最初のメッセージが `user`）で、セッションに保存済みのエントリ。pi の `compaction.keepRecentTokens`（既定 20000）以上を残す
+- 切り取り位置は、前回の要約より後ろの、ターンの先頭（最初のメッセージが `user`）で、セッションに保存済みのエントリ。pi の `compaction.keepRecentTokens`（既定 20000）以上を残す（実装では、ターンの先頭とみなす role は pi の `isTurnStartMessage` に合わせて `user` のほか `bashExecution`・`custom`・`branchSummary`・`compactionSummary` も含む）
 - 登録は flow より先にして、flow の継続メッセージを要約の対象にも切り取り位置にも入れない
 - 失敗したら何も足さずに警告を通知し、pi 本体の自動コンパクション（ほぼいっぱいのとき）に任せる。pi の設定で自動コンパクションが無効（`compaction.enabled: false`）のときは、何もしない
 

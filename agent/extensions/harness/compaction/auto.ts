@@ -17,6 +17,14 @@ import { summarizeText } from "./summarize.ts";
 /** pi の既定の `compaction.keepRecentTokens`(設定にも上書きにも無いとき) */
 const DEFAULT_KEEP_RECENT_TOKENS = 20000;
 
+/** 自動の要約の時間切れ(ミリ秒)。応答が返らないときは標準の自動コンパクションに任せる */
+export const AUTO_SUMMARY_TIMEOUT_MS = 180_000;
+
+/** 自動の要約のオプション(テストで時間切れを短くするため) */
+export interface AutoCompactionOptions {
+  timeoutMs?: number;
+}
+
 /**
  * 文脈の使用率が設定の `autoCompactPercent`(既定 50%)以上になったら、実行の区切り
  * (`agent_before_settle`)で、日本語の要約を compaction エントリとして会話に差し込む。
@@ -27,9 +35,15 @@ const DEFAULT_KEEP_RECENT_TOKENS = 20000;
  * 要約の本文は `session_before_compact` と同じ `summarizeText` で作り、ハーネスの記録とファイルの一覧も
  * 同じように付ける。失敗したら何も足さずに警告だけ出す(会話は壊さず、pi の標準の自動コンパクションに任せる)。
  */
-export function registerAutoCompaction(pi: ExtensionAPI, rt: Runtime): void {
+export function registerAutoCompaction(
+  pi: ExtensionAPI,
+  rt: Runtime,
+  options: AutoCompactionOptions = {},
+): void {
   // registerCompaction がサブエージェントでは登録しないが、直接呼ばれても二重に弾く
   if (rt.isSubagent) return;
+  const timeoutMs = options.timeoutMs ?? AUTO_SUMMARY_TIMEOUT_MS;
+  const timeoutMessage = "要約が時間切れまたは中断されたため、標準の自動コンパクションに任せます";
   pi.on("agent_before_settle", async (event, ctx) => {
     // エラー・中断で終わった実行は、会話が途中なので要約しない
     if (event.outcome !== "completed") return undefined;
@@ -61,6 +75,7 @@ export function registerAutoCompaction(pi: ExtensionAPI, rt: Runtime): void {
     if (messages.length === 0) return undefined;
     const conversation = serializeConversation(convertToLlm(messages));
     if (!conversation.trim()) return undefined;
+    const signal = AbortSignal.timeout(timeoutMs);
     try {
       const result = await summarizeText(
         ctx,
@@ -68,11 +83,13 @@ export function registerAutoCompaction(pi: ExtensionAPI, rt: Runtime): void {
         conversation,
         previous.summary,
         undefined,
-        undefined,
+        signal,
       );
       if (!result) {
         ctx.ui.notify(
-          "要約に失敗したため、標準の自動コンパクションに任せます: 使えるモデルか認証が無い、または要約が空でした",
+          signal.aborted
+            ? timeoutMessage
+            : "要約に失敗したため、標準の自動コンパクションに任せます: 使えるモデルか認証が無い、または要約が空でした",
           "warning",
         );
         return undefined;
@@ -102,7 +119,9 @@ export function registerAutoCompaction(pi: ExtensionAPI, rt: Runtime): void {
       return { entries: [...event.entries, draft] };
     } catch (error) {
       ctx.ui.notify(
-        `要約に失敗したため、標準の自動コンパクションに任せます: ${error instanceof Error ? error.message : String(error)}`,
+        signal.aborted
+          ? timeoutMessage
+          : `要約に失敗したため、標準の自動コンパクションに任せます: ${error instanceof Error ? error.message : String(error)}`,
         "warning",
       );
       return undefined;
@@ -199,11 +218,22 @@ function addFileOp(fileOps: MutableFileOps, name: unknown, args: unknown): void 
   else if (name === "edit") fileOps.edited.add(p);
 }
 
+/** pi の isTurnStartMessage と同じ、ターンの先頭とみなすメッセージの role */
+function isTurnStartRole(role: string | undefined): boolean {
+  return (
+    role === "user" ||
+    role === "bashExecution" ||
+    role === "custom" ||
+    role === "branchSummary" ||
+    role === "compactionSummary"
+  );
+}
+
 /** 投影されたエントリを、切り取り位置の判定に使う目安にする */
 function cutEntryOf(entry: ProjectedSessionEntry, ctx: ExtensionContext): CutEntry {
   return {
     tokens: entry.messages.reduce((sum, message) => sum + estimateTokens(message), 0),
-    turnStart: entry.messages[0]?.role === "user",
+    turnStart: isTurnStartRole(entry.messages[0]?.role),
     persisted: ctx.sessionManager.getEntry(entry.sourceEntry.id) !== undefined,
     compaction: entry.sourceEntry.type === "compaction",
   };

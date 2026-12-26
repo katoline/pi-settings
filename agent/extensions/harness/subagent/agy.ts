@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { capOutput } from "../lib/utf8.ts";
 import { type AgentDef, isReadOnlyAgent } from "./agents.ts";
 import {
   type ChildResult,
@@ -71,11 +72,13 @@ export function runAgyChild(spec: ChildSpec, options: RunOptions): Promise<Child
       },
     );
     let stdout = "";
-    proc.stdout.on("data", (data: Buffer) => {
-      stdout += data.toString();
+    proc.stdout.setEncoding("utf8");
+    proc.stderr.setEncoding("utf8");
+    proc.stdout.on("data", (data: string) => {
+      stdout += data;
     });
-    proc.stderr.on("data", (data: Buffer) => {
-      if (result.stderr.length < 20000) result.stderr += data.toString();
+    proc.stderr.on("data", (data: string) => {
+      if (result.stderr.length < 20000) result.stderr += data;
     });
 
     const kill = () => {
@@ -104,11 +107,12 @@ export function runAgyChild(spec: ChildSpec, options: RunOptions): Promise<Child
     proc.on("close", (code) => {
       clearTimeout(timer);
       options.signal?.removeEventListener("abort", onAbort);
-      result.exitCode = code ?? 0;
-      result.output = stdout.trim();
-      if (result.output.length > OUTPUT_CAP) {
-        result.output = `${result.output.slice(0, OUTPUT_CAP)}\n\n[出力が上限(${OUTPUT_CAP} バイト)を超えたため、途中で切りました]`;
-      }
+      result.exitCode = code ?? 1;
+      result.output = capOutput(
+        stdout.trim(),
+        OUTPUT_CAP,
+        `出力が上限(${OUTPUT_CAP / 1024}KB=${OUTPUT_CAP} バイト)を超えたため、途中で切りました`,
+      );
       resolve(result);
     });
   });

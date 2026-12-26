@@ -49,10 +49,12 @@
 
 pi 本体（`@earendil-works/*`）は対象外にして、手動で上げる。更新が速く、拡張が依存する API が変わりうるため。
 
+`@types/node` は Node 22 系に合わせているので、メジャー更新（`version-update:semver-major`）は無視して自動では上げない（マイナー・パッチの更新は対象）。
+
 ## ブランチの自動削除
 
 `.github/workflows/delete-merged-branch.yml`。同一リポジトリの PR がマージされたら、そのブランチを削除する（デフォルトブランチは除く）。
 
 ## Dependabot の PR へのレビュー依頼
 
-`.github/workflows/dependabot-review-request.yml`。Dependabot が PR を開いたら、リポジトリの所有者をレビュアーに指定する。
+`.github/workflows/dependabot-review-request.yml`。Dependabot が PR を開いたら、`--reviewer` で指定したログイン（このリポジトリでは `seino914`）をレビュアーに指定する。

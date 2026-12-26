@@ -41,9 +41,10 @@ export function registerSubagent(pi: ExtensionAPI, rt: Runtime): void {
       "重い作業・並列にできる作業を、独立した文脈のサブエージェントに任せる。",
       "`tasks` に 1 件以上の依頼を渡す。読み取り専用の役割は並列に動き、書き込み可の役割は(同じ作業ツリーを使うため)1 件ずつ順番に動く。",
       "書き込み可の役割に、同じファイルを編集させる複数の依頼を渡さない。",
+      "実装とテストは worker、複数ファイルの調査は scout に任せる。",
       "1〜2 ファイルの確認や、自明な局所修正は、メインだけで行う。",
       `使える役割: ${describeAgents(loadAgents(agentsDir))}`,
-      "子は、いつもこの作業ディレクトリで動き、ユーザーに質問できず、commit・push・PR・マージもできない。報告は、変更ファイル / 検証と結果 / 未解決点で返る。",
+      "子は、いつもこの作業ディレクトリで動き、ユーザーに質問できず、commit・push・ブランチの切り替え・pull などの git 操作や PR・マージもできない。報告は役割ごとの形で返る（worker は変更ファイル / 検証と結果 / 未解決点）。",
     ].join(" "),
     parameters: Type.Object({
       tasks: Type.Array(TaskSchema, {

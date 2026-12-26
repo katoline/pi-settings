@@ -1,8 +1,10 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { nextMergeRequested } from "../guards/merge.ts";
+import { isSecretPath } from "../guards/secrets.ts";
 import { chooseRepo } from "../lib/repos.ts";
 import type { Runtime } from "../lib/runtime.ts";
+import { parseNul } from "./fingerprint.ts";
 import { type Plan, type PrRecord, recordPr } from "./plan.ts";
 import {
   type ApiResult,
@@ -165,7 +167,7 @@ export function registerPrTools(
     name: "harness_pr_create",
     label: "PR を作成・更新",
     description:
-      "今の作業ブランチを push し(`git push -u origin <ブランチ>`。force はしない)、PR を作る。すでにあれば更新する。確認は出さない。本文は、コミットの一覧と計画の直近の検証結果から、概要・変更点・確認方法の固定の形で作る(生成部分は harness のマーカーで囲み、更新では、その外側に書かれた内容を残す)。先にコミットを済ませておく(未コミットの変更があると拒否する)。既定ブランチ上・detached HEAD・git の外では使えない。PR を作る前に、既定ブランチが GitHub で保護されているかを確かめ、未保護なら結果に知らせる(設定はしない)。cwd が git のリポジトリでなくても、path で対象のリポジトリを指定するか、cwd の配下にリポジトリが 1 つだけあれば、そこで作れる。",
+      "今の作業ブランチを push し(`git push -u origin <ブランチ>`。force はしない)、PR を作る。すでにあれば更新する。確認は出さない。本文は、コミットの一覧と計画の直近の検証結果から、概要・変更点・確認方法の固定の形で作る(生成部分は harness のマーカーで囲み、更新では、その外側に書かれた内容を残す)。先にコミットを済ませておく(ブランチの変更と重なる未コミットの変更があると拒否する。無関係な未コミットの変更は PR に含めず、結果に注意として出す)。既定ブランチ上・detached HEAD では使えない。PR を作る前に、既定ブランチが GitHub で保護されているかを確かめ、未保護なら結果に知らせる(設定はしない)。cwd が git のリポジトリでなくても、path で対象のリポジトリを指定するか、cwd の配下にリポジトリが 1 つだけあれば、そこで作れる。",
     parameters: Type.Object({
       title: Type.String({ description: "PR の題名(1 つの目的)" }),
       summary: Type.Optional(
@@ -198,11 +200,65 @@ export function registerPrTools(
           `既定ブランチ(${branch})上では、PR を作れません。作業ブランチを作って、変更を移してください: git switch -c <ブランチ名>(feat/… など)。そのあと、変更をコミットしてから、もう一度呼んでください。${COMMIT_GUIDE}`,
         );
       }
-      const dirty = await out(root, ["status", "--porcelain"]);
-      if (dirty) {
-        return fail(
-          `コミットされていない変更があります。先にコミットしてから、PR を作ってください。${COMMIT_GUIDE}\n\n${dirty.slice(0, 500)}`,
+      // 作業ツリーの未コミットの変更。ブランチのコミットで変更したファイルと重なるものだけ拒否し、
+      // 無関係なもの（PR に含まれない）は残したまま進めて、結果で注意する
+      const dirtyMessage = (detail: string) =>
+        fail(
+          `コミットされていない変更があります。先にコミットしてから、PR を作ってください。${COMMIT_GUIDE}\n\n${detail.slice(0, 500)}`,
         );
+      const dirtyStatusResult = await git(root, ["status", "--porcelain"]);
+      if (dirtyStatusResult.code !== 0) {
+        return fail(
+          `作業ツリーの状態を取得できませんでした: ${dirtyStatusResult.stderr.trim().slice(0, 500)}`,
+        );
+      }
+      const dirtyStatus = dirtyStatusResult.stdout.trim();
+      let leftoverDirty: string[] = [];
+      if (dirtyStatus) {
+        // リネーム元・先の両方を判定できるよう --no-renames を付ける。
+        // ステージ済みと作業ツリーの差分を両方集める（`git diff HEAD` だけでは `AD`/`MM` の
+        // ステージ側が抜けることがあるため、`--cached` の結果も足す）
+        const trackedDirty = await git(root, ["diff", "--name-only", "--no-renames", "-z", "HEAD"]);
+        const stagedDirty = await git(root, [
+          "diff",
+          "--cached",
+          "--name-only",
+          "--no-renames",
+          "-z",
+          "HEAD",
+        ]);
+        const untrackedDirty = await git(root, [
+          "ls-files",
+          "--others",
+          "--exclude-standard",
+          "-z",
+        ]);
+        if (trackedDirty.code !== 0 || stagedDirty.code !== 0 || untrackedDirty.code !== 0)
+          return dirtyMessage(dirtyStatus);
+        const dirtyFiles = [
+          ...new Set([
+            ...parseNul(trackedDirty.stdout),
+            ...parseNul(stagedDirty.stdout),
+            ...parseNul(untrackedDirty.stdout),
+          ]),
+        ];
+        // status が dirty なのにファイルを特定できないときは、判定できないので安全側で拒否する
+        if (dirtyFiles.length === 0) return dirtyMessage(dirtyStatus);
+        // ブランチで変更したファイル。base との差分を取れないときは判定できないので、
+        // 安全側で未コミットの変更を拒否する
+        let changedFiles: string[] | null = null;
+        for (const ref of [`origin/${base}`, base]) {
+          const r = await git(root, ["diff", "--name-only", "--no-renames", "-z", `${ref}...HEAD`]);
+          if (r.code === 0) {
+            changedFiles = parseNul(r.stdout);
+            break;
+          }
+        }
+        if (!changedFiles) return dirtyMessage(dirtyStatus);
+        const changedSet = new Set(changedFiles);
+        const overlapping = dirtyFiles.filter((f) => changedSet.has(f));
+        if (overlapping.length > 0) return dirtyMessage(dirtyStatus);
+        leftoverDirty = dirtyFiles;
       }
 
       // 既定ブランチとの差分のコミット(古い順)
@@ -216,6 +272,40 @@ export function registerPrTools(
         );
       }
 
+      // push の前に、ブランチの履歴の変更ファイルに秘密ファイルが含まれていないか確かめる。
+      // 最終差分だけを見ると、コミットしてから削除した秘密ファイルを見逃す。
+      // マージコミットは `-c`（combined diff）で、どの親とも違うファイルだけを見る。
+      // 既定ブランチを取り込むマージで、main 側の秘密ファイルを誤検出しないため。
+      // 履歴を取れないときは、検査できないので安全側で止める
+      const parseHistoryFiles = (stdout: string) => stdout.split(/[\0\r\n]+/).filter(Boolean);
+      let branchChanged: string[] | null = null;
+      for (const ref of [`origin/${base}`, base]) {
+        const r = await git(root, [
+          "log",
+          "--format=",
+          "--name-only",
+          "--no-renames",
+          "-c",
+          "-z",
+          `${ref}..HEAD`,
+        ]);
+        if (r.code === 0) {
+          branchChanged = parseHistoryFiles(r.stdout);
+          break;
+        }
+      }
+      if (!branchChanged) {
+        return fail(
+          `既定ブランチ(${base})との履歴（変更ファイル）を取得できないため、秘密ファイルが含まれていないか確認できません。PR を作らずに止めました。新規リポジトリでは、最初のコミットを既定ブランチ（main など）に置いて push してから、作業ブランチで PR を作ってください。`,
+        );
+      }
+      const secretFiles = [...new Set(branchChanged)].filter((file) => isSecretPath(file));
+      if (secretFiles.length > 0) {
+        return fail(
+          `秘密ファイルがブランチの変更に含まれています: ${secretFiles.join(", ")}\n秘密ファイルはコミット・push しないでください。ブランチの履歴から外す操作（rebase・amend など）は自分では実行できないので、ファイル名を報告し、計画の PR の項目を plan_update の deferred（理由: 秘密ファイルがブランチの履歴に含まれている）にして、残りの項目を進めてください。ユーザーに履歴から外す操作を依頼してください。`,
+        );
+      }
+
       const notice = await checkProtection(root, base);
 
       const pushed = await git(root, ["push", "-u", "origin", branch], 120_000);
@@ -224,10 +314,13 @@ export function registerPrTools(
       }
 
       // 検証は cwd のリポジトリで実行したものなので、対象が別のリポジトリなら本文に載せない
-      // (別リポジトリの検証を、別リポジトリの PR 本文に載せない)
+      // (別リポジトリの検証を、別リポジトリの PR 本文に載せない)。同じリポジトリでも、
+      // 現在の作業ツリーの指紋が検証の記録と一致するときだけ載せる(古い検証結果を載せない)
       const cwdRepo = await toplevel(ctx.cwd);
       const same = cwdRepo !== null && cwdRepo === root;
-      const verification = same ? rt.plan?.verifications.at(-1) : undefined;
+      const latest = same ? rt.plan?.verifications.at(-1) : undefined;
+      const currentFp = latest ? await flow.fingerprint(ctx) : "";
+      const verification = latest && latest.fingerprint === currentFp ? latest : undefined;
       const generated = buildPrBody({
         ...(params.summary ? { summary: params.summary } : {}),
         commits,
@@ -246,6 +339,9 @@ export function registerPrTools(
         "--limit",
         "1",
       ]);
+      if (listed.code !== 0) {
+        return fail(`open な PR を取得できませんでした: ${listed.stderr.trim().slice(0, 500)}`);
+      }
       let existing: { number: number; url: string; body?: string } | undefined;
       try {
         existing = (
@@ -295,8 +391,11 @@ export function registerPrTools(
         if (notice) record.warning = notice;
         flow.save(recordPr(rt.plan, record), ctx);
       }
+      const leftoverNotice = leftoverDirty.length
+        ? `\n\n注意: 未コミットの変更が残っています（PR には含まれません）: ${leftoverDirty.join(", ")}`
+        : "";
       return ok(
-        `PR を${existing ? "更新" : "作成"}しました: #${number} ${url}${notice ? `\n\n注意: ${notice}` : ""}\nマージは、ユーザーが依頼したときだけ行います。依頼が無ければ、この URL を報告して止めてください。`,
+        `PR を${existing ? "更新" : "作成"}しました: #${number} ${url}${notice ? `\n\n注意: ${notice}` : ""}${leftoverNotice}\nマージは、ユーザーが依頼したときだけ行います。依頼が無ければ、この URL を報告して止めてください。`,
       );
     },
   });
@@ -340,7 +439,7 @@ export function registerPrTools(
     name: PR_MERGE,
     label: "PR をマージ",
     description:
-      "PR をマージする(merge commit。ブランチは消さない)。ユーザーがマージを依頼した実行でだけ使える。CI の完了を待ち(上限時間あり)、CI の失敗・実行中・状態を取得できない、計画の検証・レビューの未達・未着手と進行中の項目があれば止める(計画の最後に置いたマージの項目は、in_progress にしてから呼ぶ。進行中で数えないのは最後の項目だけ)。確認ダイアログで拒否されたら、その実行の中では、呼び直してもダイアログを出さずに止める。マージの前に、ユーザーに確認ダイアログを出し、許可されたときだけ行う(チャットでマージしてよいかを聞き返さない)。番号を省略すると、今のブランチの PR。cwd が git のリポジトリでなくても、path で対象のリポジトリを指定するか、cwd の配下にリポジトリが 1 つだけあれば、そこでマージできる。",
+      "PR をマージする(merge commit。ブランチは消さない)。ユーザーがマージを依頼した実行でだけ使える。CI の完了を待ち(上限時間あり)、CI の失敗・実行中・状態を取得できない、計画の検証・レビューの未達・未着手と進行中の項目があれば止める(計画の最後に置いた merge: true のマージの項目は、in_progress にしてから呼ぶ。進行中で数えないのは merge: true の項目だけ。merge: true が無い計画では、最後の項目を in_progress にしていても数えない)。確認ダイアログで拒否されたら、その実行の中では、呼び直してもダイアログを出さずに止める。マージの前に、ユーザーに確認ダイアログを出し、許可されたときだけ行う(チャットでマージしてよいかを聞き返さない)。番号を省略すると、今のブランチの PR（detached HEAD では番号を指定する）。cwd が git のリポジトリでなくても、path で対象のリポジトリを指定するか、cwd の配下にリポジトリが 1 つだけあれば、そこでマージできる。",
     parameters: Type.Object({
       number: Type.Optional(
         Type.Number({ description: "PR の番号。省略すると、今のブランチの PR" }),
@@ -378,8 +477,14 @@ export function registerPrTools(
       const root = choice.root;
       const current = await out(root, ["branch", "--show-current"]);
 
+      if (params.number !== undefined && (!Number.isInteger(params.number) || params.number < 1)) {
+        return fail("PR の番号(number)は 1 以上の整数で指定してください。");
+      }
       let number = params.number;
       if (!number) {
+        if (!current) {
+          return fail("ブランチ上にいません(detached HEAD)。PR の番号(number)を指定してください。");
+        }
         const r = await gh(root, [
           "pr",
           "list",
@@ -392,6 +497,9 @@ export function registerPrTools(
           "--limit",
           "1",
         ]);
+        if (r.code !== 0) {
+          return fail(`open な PR を取得できませんでした: ${r.stderr.trim().slice(0, 500)}`);
+        }
         try {
           number = (JSON.parse(r.stdout || "[]") as { number: number }[])[0]?.number;
         } catch {
@@ -437,19 +545,37 @@ export function registerPrTools(
       const cwdRepo = await toplevel(ctx.cwd);
       const same = cwdRepo !== null && cwdRepo === root;
       const planApplies = rt.plan?.confirmed === true && same && info.headRefName === current;
+      const gateFingerprint = planApplies ? await flow.fingerprint(ctx) : "";
+      const gateHeadDiffers =
+        planApplies && (await out(root, ["rev-parse", "HEAD"])) !== info.headRefOid;
+      const gatePlan = {
+        plan: rt.plan,
+        planApplies,
+        fingerprint: gateFingerprint,
+        headDiffers: gateHeadDiffers,
+      };
       const gate = mergeGate({
         isSubagent: rt.isSubagent,
         hasUI: ctx.hasUI,
         checks,
         ...(waited.detail ? { checksDetail: waited.detail } : {}),
-        plan: rt.plan,
-        planApplies,
-        fingerprint: planApplies ? await flow.fingerprint(ctx) : "",
-        headDiffers: planApplies && (await out(root, ["rev-parse", "HEAD"])) !== info.headRefOid,
+        ...gatePlan,
       });
       if (gate.blockers.length > 0) {
+        // 計画由来の blocker（検証・レビュー・未着手/進行中の項目）があるときだけ、
+        // /plan clear の案内を付ける。CI の失敗・取得不能だけのときは計画を捨てても解消しない
+        const planBlockers = mergeGate({
+          isSubagent: false,
+          hasUI: true,
+          checks: "pass",
+          ...gatePlan,
+        }).blockers;
+        const planClearGuide =
+          planBlockers.length > 0
+            ? "\n\n計画の検証が失敗している・独立レビューが未承認のときは、ユーザーが /plan clear してから改めて依頼するか、GitHub で直接マージします。"
+            : "";
         return fail(
-          `マージしません:\n${gate.blockers.map((r) => `- ${r}`).join("\n")}\n\nこの実行の中で解消できない理由なら、${DEFER_GUIDE("上の止めた理由")}`,
+          `マージしません:\n${gate.blockers.map((r) => `- ${r}`).join("\n")}\n\nこの実行の中で解消できない理由なら、${DEFER_GUIDE("上の止めた理由")}${planClearGuide}`,
         );
       }
 
@@ -472,7 +598,7 @@ export function registerPrTools(
         return fail(`マージできませんでした: ${merged.stderr.trim().slice(0, 500)}`);
       }
       if (rt.plan) {
-        const previous = rt.plan.prs.find((p) => p.number === info.number);
+        const previous = rt.plan.prs.find((p) => p.url === info.url);
         flow.save(
           recordPr(rt.plan, {
             ...previous,

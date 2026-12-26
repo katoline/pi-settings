@@ -28,8 +28,8 @@ planner と reviewer は、pi の子プロセスではなく `agy` を起動し�
 ## 注意
 
 - `agy` は使用量（トークン・費用）を返さない。サブエージェントの費用の集計（`Runtime.childCost`）には 0 を足す。フッターの額（Anthropic の額）は変わらない。`/usage` の内訳には、子のモデル名 `agy/<id>` からプロバイダー `agy` として `agy $0.00` の行が出る（件数は全体の「N 件」に含まれる）。利用枠は `agy usage` で見る
-- `agy` が無い・サインインしていない環境では、planner と reviewer の起動が失敗する（レビューは「判定なし」になり、承認しない）。そのときは役割の定義の `backend` を外すと、`model`（Opus 5.5）の pi の子で動く
-- `agy` に渡すプロンプトは、`-p` の引数（コマンドライン）に載せる。差分の上限は 200KB なので、通常の環境の引数の上限には収まる
+- `agy` が無い・サインインしていない環境では、planner と reviewer の起動が失敗する（レビューは「判定なし」になり、承認しない）。そのときは役割の定義の `backend` を外すと、`model`（Opus 5.6）の pi の子で動く
+- `agy` に渡すプロンプトは、`-p` の引数（コマンドライン）に載せる。差分の上限は UTF-8 で 80KB（docs/features/harness-flow.md の `DIFF_CAP`）にし、Linux の 1 引数 128KiB の上限に収める
 - メインのセッション自身が立てる計画（`plan_propose`）は、メインのモデルで作られる（この決定の対象は planner と reviewer）
 - `agy` のモデル ID（`gemini-4-neon-high`）は、Antigravity CLI の更新で変わりうる
 

@@ -5,6 +5,7 @@ import {
   chooseCutIndex,
   extractFileOps,
   reachesThreshold,
+  registerAutoCompaction,
 } from "../agent/extensions/harness/compaction/auto.ts";
 import {
   computeFileLists,
@@ -189,6 +190,48 @@ test("確定した状態: 計画・検証・レビュー・PR・判断・サブ�
   }
 });
 
+test("確定した状態: 判定なし・中断のラベルと、完了した項目の根拠を載せる", () => {
+  const r = proposePlan(
+    "目的",
+    [
+      { id: "a", title: "実装", acceptance: "テスト" },
+      { id: "b", title: "調査", acceptance: "メモ", kind: "task" },
+    ],
+    0,
+  );
+  assert.ok(r.ok);
+  let plan = { ...r.value, confirmed: true };
+  plan = recordVerification(plan, {
+    command: "npm test",
+    ok: false,
+    aborted: true,
+    fingerprint: "f",
+    summary: "中断",
+  });
+  plan = recordReview(plan, {
+    approved: false,
+    undetermined: true,
+    fingerprint: "f",
+    summary: "マーカーなし",
+  });
+  plan = {
+    ...plan,
+    items: plan.items.map((i) =>
+      i.id === "b" ? { ...i, status: "done" as const, evidence: "README.md:5" } : i,
+    ),
+  };
+  const block = buildStateBlock({
+    plan,
+    subagentModel: "m",
+    subagentSpawns: 0,
+    childCost: 0,
+  });
+  assert.ok(block.includes("中断 — `npm test`"));
+  assert.ok(block.includes("判定なし — マーカーなし"));
+  assert.ok(block.includes("- 根拠(b): README.md:5"));
+  assert.ok(!block.includes("根拠(a)"), "完了していない項目の根拠は出さない");
+});
+
 test("確定した計画がなければ、その旨を書く", () => {
   const block = buildStateBlock({
     plan: undefined,
@@ -231,6 +274,8 @@ interface CtxOpts {
   persisted?: (id: string) => boolean;
   /** sessionManager.getBranch() の戻り値 */
   branch?: unknown[];
+  /** streamSimple の応答を、signal が中断されるまで待つ（時間切れの再現） */
+  waitForAbort?: boolean;
 }
 
 function fakeCtx(o: CtxOpts = {}) {
@@ -275,6 +320,22 @@ function fakeCtx(o: CtxOpts = {}) {
         });
         return {
           result: async () => {
+            if (o.waitForAbort) {
+              const signal = options.signal as AbortSignal | undefined;
+              await new Promise<never>((_, reject) => {
+                // AbortSignal.timeout のタイマーは unref されるので、待っている間は ref 付きで起こす
+                const timer = setTimeout(
+                  () => reject(new Error("signal が中断されませんでした")),
+                  1000,
+                );
+                const abort = (reason: unknown) => {
+                  clearTimeout(timer);
+                  reject(reason);
+                };
+                if (signal?.aborted) abort(signal.reason);
+                else signal?.addEventListener("abort", () => abort(signal.reason), { once: true });
+              });
+            }
             if (o.throws) throw o.throws;
             return (
               o.response ?? {
@@ -694,6 +755,10 @@ test("自動の要約: 50% 以上なら、既存の提案を残したまま comp
   assert.deepEqual(draft.usage, { cost: { total: 0.01 } });
   // 要約は、session_before_compact と同じモデル・システムプロンプトで、要約する範囲だけを渡す
   assert.equal(usedModelId(calls), "current");
+  // 時間切れ用の signal を渡す（最初は中断されていない）
+  const signal = calls.complete[0]?.options.signal as AbortSignal | undefined;
+  assert.ok(signal instanceof AbortSignal);
+  assert.equal(signal.aborted, false);
   assert.equal(calls.complete[0]?.systemPrompt, SUMMARY_SYSTEM_PROMPT);
   assert.ok(calls.complete[0]?.prompt.includes("<conversation>"));
   assert.ok(calls.complete[0]?.prompt.includes('read(path="src/a.ts")'));
@@ -819,6 +884,24 @@ test("自動の要約: 失敗したら警告を通知して何も足さない（
   assert.ok(empty.calls.notices[0]?.includes("要約が空"));
 });
 
+test("自動の要約: 時間切れになったら、時間切れ用の警告を通知して何も足さない", async () => {
+  const handlers = new Map<string, Handler>();
+  const pi = {
+    on: (name: string, fn: Handler) => handlers.set(name, fn),
+    getSettings: () => smallKeepRecent.settings,
+  };
+  registerAutoCompaction(pi as never, runtime(), { timeoutMs: 20 });
+  const { ctx, calls } = fakeCtx({ waitForAbort: true });
+  assert.equal(await handlers.get("agent_before_settle")?.(settleEvent(), ctx), undefined);
+  assert.equal(calls.complete.length, 1);
+  const signal = calls.complete[0]?.options.signal as AbortSignal;
+  assert.equal(signal.aborted, true);
+  assert.equal(calls.notices.length, 1);
+  assert.ok(calls.notices[0]?.includes("時間切れまたは中断されたため"));
+  assert.ok(calls.notices[0]?.includes("標準の自動コンパクションに任せます"));
+  assert.ok(!calls.notices[0]?.includes("モデルか認証が無い"));
+});
+
 test("自動の要約: 使えるモデルか認証が無いときは、警告を通知して何も足さない", async () => {
   const { handlers } = setup({}, smallKeepRecent);
   const none = fakeCtx({ model: undefined });
@@ -886,6 +969,21 @@ test("自動の要約: 前回の要約は、メッセージを持つ最初の co
   const prompt = calls.complete[0]?.prompt ?? "";
   assert.ok(prompt.includes("<previous-summary>\n新しい要約の本文\n</previous-summary>"));
   assert.ok(!prompt.includes("古い要約の本文"));
+});
+
+test("自動の要約: custom メッセージ（harness-continue）もターンの先頭として切り取り位置に選べる", async () => {
+  const { handlers } = setup({}, smallKeepRecent);
+  const entries = [
+    projected("e0", [userMessage(4000)]),
+    projected("e1", [assistantMessage()]),
+    projected("e2", [{ role: "custom", content: "続きをどうぞ", timestamp: 1 }]),
+    projected("e3", [assistantMessage()]),
+  ];
+  const { ctx } = fakeCtx();
+  const draft = firstDraft(
+    await handlers.get("agent_before_settle")?.(settleEvent({ contextEntries: entries }), ctx),
+  );
+  assert.equal(draft?.firstKeptEntryId, "e2");
 });
 
 test("自動の要約: システムメッセージだけの範囲は要約しない", async () => {

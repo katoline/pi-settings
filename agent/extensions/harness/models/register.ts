@@ -45,7 +45,8 @@ async function pickModel(ctx: ExtensionContext, title: string): Promise<ModelRef
 
 /**
  * `/models` と `/subagent-model`。
- * メインのモデルは固定せず、起動時と `/models` で選ぶ。サブエージェントの既定は DeepSeek V4.1 Flash。
+ * メインのモデルは固定せず、`/models` で選ぶ（起動時にも選ぶのは `selectModelOnStartup` が true のときだけ）。
+ * サブエージェントの既定は `rt.subagentModelDefault`（環境変数 `PI_SUBAGENT_MODEL` で上書きできる）。
  */
 export function registerModels(pi: ExtensionAPI, rt: Runtime): void {
   async function setMain(ref: ModelRef, ctx: ExtensionContext): Promise<void> {
@@ -64,8 +65,20 @@ export function registerModels(pi: ExtensionAPI, rt: Runtime): void {
   pi.registerCommand("models", {
     description: "メインエージェントのモデルを選ぶ(OpenCode Go / Anthropic API / Codex)",
     handler: async (args: string, ctx: ExtensionCommandContext) => {
-      const direct = args.trim() ? parseRef(args.trim()) : null;
-      const ref = direct ?? (await pickModel(ctx, "メインのモデル"));
+      const arg = args.trim();
+      if (arg) {
+        const ref = parseRef(arg);
+        if (!ref) {
+          ctx.ui.notify(
+            `${arg} は \`provider/id\` の形ではありません(例: ${SUBAGENT_DEFAULT})。`,
+            "error",
+          );
+          return;
+        }
+        await setMain(ref, ctx);
+        return;
+      }
+      const ref = await pickModel(ctx, "メインのモデル");
       if (ref) await setMain(ref, ctx);
     },
   });
@@ -116,7 +129,7 @@ export function registerModels(pi: ExtensionAPI, rt: Runtime): void {
   };
 
   pi.registerCommand("subagent-model", {
-    description: `サブエージェントのモデルを切り替える(既定: ${SUBAGENT_DEFAULT}。reset で既定に戻す)`,
+    description: `サブエージェントのモデルを切り替える(既定: ${rt.subagentModelDefault}。reset で既定に戻す)`,
     handler: async (args: string, ctx: ExtensionCommandContext) => {
       const arg = args.trim();
       let next: string | null;

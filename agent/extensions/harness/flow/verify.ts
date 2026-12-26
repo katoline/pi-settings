@@ -25,7 +25,7 @@ function runScript(pm: PackageManager, script: string): string {
  * 検証コマンドを決める。優先順位:
  * 1. `.harness/verify.json`(`{ "commands": ["npm run check"] }`)。明示された設定
  * 2. package.json の `check` スクリプト
- * 3. package.json の lint・typecheck・test・build(あるものだけ、この順)
+ * 3. package.json の lint・typecheck・type-check・test・build(あるものだけ、この順)
  * 見つからなければ空(「未検証」として報告する)。
  */
 export function detectVerifyCommands(files: ProjectFiles): string[] {
@@ -83,6 +83,21 @@ export function useDevShell(files: ProjectFiles, env: DevShellEnv): boolean {
 export function resolveVerifyCommands(files: ProjectFiles, env: DevShellEnv): string[] {
   const commands = detectVerifyCommands(files);
   return useDevShell(files, env) ? commands.map((c) => `nix develop -c ${c}`) : commands;
+}
+
+/** シェルの 1 引数として安全な形にクォートする */
+export function shellQuote(value: string): string {
+  if (value === "") return "''";
+  return `'${value.replace(/'/g, "'\\''")}'`;
+}
+
+/**
+ * 指定したディレクトリで実行するコマンド。今のディレクトリと同じならコマンドをそのまま返す。
+ * 表示・記録用のコマンドは変えず、実行するときだけ `cd <dir> && <command>` にするのに使う。
+ */
+export function commandInDir(command: string, cwd: string, dir: string): string {
+  if (cwd === dir) return command;
+  return `cd ${shellQuote(dir)} && ${command}`;
 }
 
 /** `name` という実行ファイルが PATH のどこかにあるか(`exists` は、そのパスにファイルがあるか) */

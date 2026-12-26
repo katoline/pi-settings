@@ -13,7 +13,7 @@
 
 ## タスク
 
-- [x] `/models`：プロバイダー → モデルの 2 段階で選ぶ。グループは OpenCode Go（`opencode-go` の全モデル）、Anthropic API（`claude-opus-5-5`・`claude-sonnet-5-5`・`claude-fable-5-2`・`claude-haiku-5-5`）、Codex（`openai-codex`）
+- [x] `/models`：プロバイダー → モデルの 2 段階で選ぶ。グループは OpenCode Go（`opencode-go` の全モデル）、Anthropic API（`claude-opus-5-5`・`claude-sonnet-5-5`・`claude-fable-5-2`・`claude-haiku-5-5`。当時の ID で、Opus・Sonnet は現在 `claude-opus-5-6`・`claude-sonnet-5-6`）、Codex（`openai-codex`）
 - [x] 起動時のモデル選択（`selectModelOnStartup`）は既定で無効にする（確認ダイアログを増やさないため。`/models` で選ぶ）
 - [x] `agent/settings.json` に `enabledModels` を足す（リンク済みなのでそのまま効く。[setup/settings.md](../setup/settings.md)）
 - [x] `subagent` ツール：別の `pi` プロセスを起動する（`--mode json -p --no-session --no-extensions -e <harness>`）。1 回 8 件まで・同時 4 件・1 件 15 分・セッション合計 64 件。表示は「⏳ …を実行中」「✅ …が完了」
