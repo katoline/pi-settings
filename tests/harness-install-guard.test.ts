@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
+import { evaluateBash } from "../agent/extensions/harness/guards/index.ts";
 import {
   checkInstall,
   checkInstallAll,
@@ -254,4 +255,40 @@ test("保護パスの削除系コマンドと find による削除を拒否し�
     assert.equal(at(cmd).kind, "allow", cmd);
   }
   assert.equal(at(`mkdir -p "${HOME}/Dev/seino914/dotfiles/x"`).kind, "block");
+});
+
+test("tar/unzip の展開先が保護パスや動的なパスなら拒否し、通常の展開先は許可する", () => {
+  const dotfiles = `${HOME}/Dev/seino914/dotfiles`;
+  const at = (cmd: string) =>
+    combine(inv(cmd).map((i) => checkProtectedBash(i, input({ cwd: HOME }))));
+  for (const cmd of [
+    `tar -xf a.tar -C ${dotfiles}`,
+    `tar -xzf a.tgz --directory=${dotfiles}`,
+    `tar --extract --directory ${dotfiles} --file a.tar`,
+    `unzip a.zip -d ${dotfiles}`,
+    `unzip -d${dotfiles} a.zip`,
+    `tar -xf a.tar -C "$DIR"`,
+    `tar xCf ${dotfiles} a.tar`,
+    `tar xfC a.tar ${dotfiles}`,
+    `tar xC ${dotfiles} -f a.tar`,
+    `unzip -d "$DIR" a.zip`,
+  ]) {
+    assert.equal(at(cmd).kind, "block", cmd);
+  }
+  for (const cmd of [
+    "tar -xf a.tar -C /tmp/out",
+    "tar xf a.tar -C /tmp/out",
+    "tar -czf /tmp/a.tgz dir",
+    "unzip a.zip -d /tmp/out",
+    "unzip -l a.zip",
+  ]) {
+    assert.equal(at(cmd).kind, "allow", cmd);
+  }
+});
+
+test("tar/unzip を保護パスの cwd で展開するときも拒否する", async () => {
+  const dotfiles = `${HOME}/Dev/seino914/dotfiles`;
+  for (const cmd of [`cd ${dotfiles} && unzip a.zip`, `cd ${dotfiles} && tar -xf a.tar`]) {
+    assert.equal((await evaluateBash(cmd, input({ cwd: HOME }))).kind, "block", cmd);
+  }
 });

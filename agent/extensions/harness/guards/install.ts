@@ -494,6 +494,73 @@ export function checkProtectedBash(inv: Invocation, input: GuardInput): Verdict 
     if (!t) verdicts.push(block(dynamicMessage));
     else verdicts.push(checkProtectedWrite(t.abs, input));
   }
+  if (inv.name === "tar" || inv.name === "unzip") {
+    let extracting = false;
+    let dest: Word | undefined;
+    const args = inv.args;
+    if (inv.name === "tar") {
+      // 古い形式（`tar xCf dir archive`・`tar xfC archive dir` など）の先頭のオプション束も見る
+      let start = 0;
+      const first = args[0]?.value ?? "";
+      if (first && !first.startsWith("-") && /^[A-Za-z]+$/.test(first)) {
+        let pos = 1;
+        for (const c of first) {
+          if (c === "x") extracting = true;
+          else if (c === "C") {
+            dest = args[pos];
+            pos++;
+          } else if ("fTXb".includes(c)) {
+            pos++;
+          }
+        }
+        start = pos;
+      }
+      for (let i = start; i < args.length; i++) {
+        const w = args[i] as Word;
+        const v = w.value;
+        if (v === "--") break;
+        if (v.startsWith("--")) {
+          if (v === "--extract" || v === "--get") extracting = true;
+          else if (v === "--directory") dest = args[++i];
+          else if (v.startsWith("--directory=")) {
+            dest = { ...w, value: v.slice("--directory=".length) };
+          }
+        } else if (v.startsWith("-") && v !== "-") {
+          const letters = v.slice(1);
+          for (let j = 0; j < letters.length; j++) {
+            const c = letters[j];
+            if (c === "x") extracting = true;
+            if (c === "C") {
+              const rest = letters.slice(j + 1);
+              dest = rest ? { ...w, value: rest } : args[++i];
+              break;
+            }
+          }
+        }
+      }
+    } else {
+      let listOnly = false;
+      for (let i = 0; i < args.length; i++) {
+        const w = args[i] as Word;
+        const v = w.value;
+        if (v === "--") break;
+        if (v.startsWith("-") && v !== "-" && !v.startsWith("--")) {
+          const letters = v.slice(1);
+          for (let j = 0; j < letters.length; j++) {
+            const c = letters[j];
+            if (c && "ltpcZ".includes(c)) listOnly = true;
+            if (c === "d") {
+              const rest = letters.slice(j + 1);
+              dest = rest ? { ...w, value: rest } : args[++i];
+              break;
+            }
+          }
+        }
+      }
+      extracting = !listOnly;
+    }
+    if (extracting) checkWord(dest ?? { value: ".", dynamic: false, glob: false });
+  }
   if (DELETERS.has(inv.name)) {
     checkPathArgs(inv.args);
   }
