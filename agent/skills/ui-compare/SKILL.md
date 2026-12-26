@@ -50,7 +50,7 @@ bash <スキルのディレクトリ>/prepare-before.sh <作業ディレクト�
 
 ### 3. 2 つの開発サーバーを起動する
 
-- 起動コマンド: パッケージマネージャは lockfile に合わせ、引数の前の `--` は npm だけに付ける（例: pnpm＋Next は `pnpm run dev -p <port>`、npm＋Vite は `npm run dev -- --port <port> --strictPort`、その他は `PORT=<port> pnpm run dev`）。`flake.nix` があれば `nix develop -c` を前に付ける。アプリがサブディレクトリなら、そのディレクトリへ `cd` してから起動する。
+- 起動コマンド: パッケージマネージャは lockfile に合わせ、引数の前の `--` は npm だけに付ける（例: pnpm＋Next は `pnpm run dev -p <port>`、npm＋Vite は `npm run dev -- --port <port> --strictPort`、その他は `env PORT=<port> pnpm run dev`）。`nohup` や `nix develop -c` の後ろに置くと、先頭の `PORT=<port>` は環境変数の代入として扱われずコマンド名として探されて失敗するので、環境変数を渡すときは `env` を付ける（例: `nohup env PORT=<port> pnpm run dev`、`nix develop -c env PORT=<port> pnpm run dev`）。`flake.nix` があれば `nix develop -c` を前に付ける。アプリがサブディレクトリなら、そのディレクトリへ `cd` してから起動する。
 - サーバーはバックグラウンドで起動し、出力を作業ディレクトリのログへ書く（bash ツールが終わりを待たないよう、`nohup` と `&` を使い、出力をすべてファイルへ向ける）:
 
   ```bash
@@ -92,20 +92,22 @@ node <スキルのディレクトリ>/verify-report.mjs <作業ディレクト�
 ```
 
 - verify-report も bash ツールの `timeout` は付けない（付けるなら 600 秒以上）。
-- build-report と verify の**両方の終了コードが 0** であること（「画像が無かったもの」が出ていない・「壊れた画像: 0／欠落した画像: 0」）を確かめ、`report-top.png` と節の画像を read で開いて崩れが無いか見る。
+- build-report と verify の**両方の終了コードが 0** であることを確かめる（build-report は「画像が無かったもの」が出ていないこと、verify-report は「壊れた画像: 0／欠落した画像: 0」であること）。あわせて、`report-top.png` と節の画像を read で開いて崩れが無いか見る。
 - 説明文は利用者向けの言葉で書く（内部の関数名・ファイル名は出さない。必要なら `<code>` で最小限）。
   - 各節: `desc` に「どの画面で・どの条件で撮ったか」、`before` / `after` に「何が問題で、どう変わったか」
   - 冒頭の `note` に撮り方（どの DB・どのアカウント・基準のコミット）と、**実在のデータを含むなら社外に出さない旨**。PR モードでは PR の番号・URL・基点と最新のコミット（短縮 SHA）も入れる
 
 ### 6. 片付けて報告する
 
-- 自分が起動したサーバーだけを止める。`lsof -ti tcp:<port> -sTCP:LISTEN` で待ち受けている PID を確かめ、その PID を `kill <PID>` で指定して止め（ハーネスのガードは、kill の対象をコマンド置換で組み立てる書き方を止める）、同じ `lsof` が空になったことを確かめる。既に動いていたものを使った場合、それは止めない。
+- 自分が起動したサーバーだけを止める。`lsof -ti tcp:<port> -sTCP:LISTEN` で待ち受けている PID を確かめ、その PID を `kill <PID>` で指定して止め（ハーネスのガードは、kill の対象に使えるコマンド置換を `lsof -ti` の決まった形に限り、それ以外の書き方を止める）、同じ `lsof` が空になったことを確かめる。既に動いていたものを使った場合、それは止めない。
 - 修正前のソース（`<作業ディレクトリ>/before-src`。作ったなら `after-src` も）を削除する。HTML・画像・仕様・ログは残す。
 - `file://<作業ディレクトリ>/report.html` を伝え、一時領域なので再起動などで消える旨を添える。撮らなかった修正（操作の流れで起きるもの等）と、その理由を書き添える。
 
 このスキルはリポジトリのファイルを変更する作業ではないので、PR は作らない。
 
 ## 撮影の仕様（shots.json）
+
+コメント付きの JSONC で書いてよい（`//` と `/* */` は読み飛ばす）。
 
 ```jsonc
 {
@@ -156,6 +158,8 @@ node <スキルのディレクトリ>/verify-report.mjs <作業ディレクト�
 - 3 番目の引数に仕様に無い id があると、何も撮らずに終了コード 1 で止まる。
 
 ## レポートの仕様（report.json）
+
+コメント付きの JSONC で書いてよい。
 
 ```jsonc
 {

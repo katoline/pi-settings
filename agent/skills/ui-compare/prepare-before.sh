@@ -54,7 +54,8 @@ done < <(find "$ROOT" \( -name .git -o -name node_modules \) -prune -name node_m
 
 echo "[3/4] 作業ツリーを絶対パスで指す symlink を複製先へ張り替え"
 fixed=0
-for rel in ${copied[@]+"${copied[@]}"}; do
+if [ "${#copied[@]}" -gt 0 ]; then
+for rel in "${copied[@]}"; do
   for prefix in "$ROOT" "$ROOT_REAL"; do
     while IFS= read -r -d '' link; do
       target="$(readlink "$link")"
@@ -66,14 +67,17 @@ for rel in ${copied[@]+"${copied[@]}"}; do
     done < <(find "$OUT/$rel" -type l -lname "$prefix/*" -print0 2>/dev/null)
   done
 done
+fi
 echo "  張り替えた symlink: $fixed 件"
 
 echo "[4/4] 未追跡の .env* をリンク"
 dirs=(".")
-for rel in ${copied[@]+"${copied[@]}"}; do
-  d="$(dirname "$rel")"
-  [ "$d" = "." ] || dirs+=("$d")
-done
+if [ "${#copied[@]}" -gt 0 ]; then
+  for rel in "${copied[@]}"; do
+    d="$(dirname "$rel")"
+    [ "$d" = "." ] || dirs+=("$d")
+  done
+fi
 shopt -s dotglob nullglob
 for d in "${dirs[@]}"; do
   srcdir="$ROOT"

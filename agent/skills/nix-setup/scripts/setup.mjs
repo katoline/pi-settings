@@ -97,9 +97,11 @@ const has = (rel) => existsSync(path.join(target, rel));
 // package.json の検証（不正なら他のファイルを書く前に止める）
 const pkgPath = path.join(target, "package.json");
 let pkg = null;
+let pkgText = "";
 if (has("package.json")) {
   try {
-    pkg = JSON.parse(readFileSync(pkgPath, "utf8"));
+    pkgText = readFileSync(pkgPath, "utf8");
+    pkg = JSON.parse(pkgText);
   } catch {
     abort(
       `package.json を読めません（JSON として不正）: ${pkgPath}\n直してから再実行してください。`,
@@ -176,7 +178,11 @@ const otherLinterFile = readdirSync(target).find((f) =>
 );
 const deps = { ...(pkg?.dependencies ?? {}), ...(pkg?.devDependencies ?? {}) };
 const otherLinterDep = ["eslint", "prettier"].find((d) => d in deps);
-const otherLinter = otherLinterFile ?? otherLinterDep;
+const otherLinterKey = pkg ? ["eslintConfig", "prettier"].find((k) => k in pkg) : undefined;
+const otherLinter =
+  otherLinterFile ??
+  otherLinterDep ??
+  (otherLinterKey ? `package.json の ${otherLinterKey} キー` : undefined);
 const wantLint = pm !== "other" && !otherLinter;
 if (otherLinter) {
   notes.push(
@@ -186,6 +192,11 @@ if (otherLinter) {
 if (wantLint) writeIfMissing("biome.json", tpl("biome.json.template"));
 
 const lintScripts = wantLint ? { lint: "biome check .", format: "biome format --write ." } : {};
+/** 既存の package.json のインデントを検出する（見つからなければ 2 スペース） */
+function detectIndent(text) {
+  const m = text.match(/\n([ \t]+)"/);
+  return m ? m[1] : "  ";
+}
 const existingScripts =
   pkg && typeof pkg.scripts === "object" && pkg.scripts !== null ? pkg.scripts : {};
 // 処理後の package.json に lint スクリプトがあるか（dry-run でも同じ判定にする）
@@ -209,7 +220,7 @@ if (!pkg) {
       const scripts = { ...existingScripts };
       for (const k of add) scripts[k] = lintScripts[k];
       pkg.scripts = scripts;
-      writeFileSync(pkgPath, `${JSON.stringify(pkg, null, 2)}\n`);
+      writeFileSync(pkgPath, `${JSON.stringify(pkg, null, detectIndent(pkgText))}\n`);
     }
   } else {
     skipped.push("package.json（足すものなし）");
@@ -334,13 +345,22 @@ for (const f of created) console.log(`作成: ${f}`);
 for (const f of skipped) console.log(`スキップ: ${f}`);
 for (const n of notes) console.log(`注意: ${n}`);
 const add = pm === "npm" ? "npm install -D --save-exact" : "pnpm add -D --save-exact";
-const lintStep = hasLintScript
-  ? `nix develop -c ${pm === "other" ? "<pm>" : pm} run lint が通るまでコードを直す（ルールの無効化・除外で通さない）`
-  : "package.json に lint スクリプトが無いので、この手順は飛ばす（既存の検証コマンドがあれば、それが通ることを確かめる）";
+const installStep =
+  pm === "other"
+    ? "Biome は導入していません（既存のパッケージマネージャと設定を使う）"
+    : wantLint
+      ? `nix develop -c ${add} @biomejs/biome（Biome を使う場合）`
+      : "Biome は既存の linter があるため入れない（移行は提案に留める）";
+const lintStep =
+  pm === "other"
+    ? "既存のパッケージマネージャで lint が通ることを確かめる（lint スクリプトが無ければ既存の検証コマンドを確かめる。ルールの無効化・除外で通さない）"
+    : hasLintScript
+      ? `nix develop -c ${pm} run lint が通るまでコードを直す（ルールの無効化・除外で通さない）`
+      : "package.json に lint スクリプトが無いので、この手順は飛ばす（既存の検証コマンドがあれば、それが通ることを確かめる）";
 console.log(`
 次にやること:
 1. git add flake.nix .envrc → nix flake lock → git add flake.lock → nix develop -c node --version
-2. nix develop -c ${add} @biomejs/biome（Biome を使う場合）
+2. ${installStep}
 3. ${lintStep}
 4. .envrc の内容を確認してから direnv allow
 5. プロジェクトの AGENTS.md に検証コマンドを書く

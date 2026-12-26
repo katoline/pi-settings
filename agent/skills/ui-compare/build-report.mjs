@@ -4,14 +4,21 @@
 // 文字列は HTML としてそのまま埋め込む（<b>・<code> を使える）。仕様はエージェントが書くもので、外部の入力は入れない
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { parseJsonc } from "./lib.mjs";
 
 const [specPath, shotsDir, outFile] = process.argv.slice(2);
 if (!specPath || !shotsDir || !outFile) {
   console.error("使い方: node build-report.mjs <report.json> <撮影ディレクトリ> <出力 HTML>");
   process.exit(1);
 }
-const r = JSON.parse(readFileSync(specPath, "utf8"));
+const r = parseJsonc(readFileSync(specPath, "utf8"));
 const missing = [];
+const escapeAttr = (s) =>
+  String(s)
+    .replaceAll("&", "&amp;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;");
 
 const img = (file, alt) => {
   const p = join(shotsDir, `${file}.png`);
@@ -19,7 +26,7 @@ const img = (file, alt) => {
     missing.push(file);
     return `<p class="note">画像がありません: <code>${file}.png</code></p>`;
   }
-  return `<img src="data:image/png;base64,${readFileSync(p).toString("base64")}" alt="${alt}">`;
+  return `<img src="data:image/png;base64,${readFileSync(p).toString("base64")}" alt="${escapeAttr(alt)}">`;
 };
 
 const pair = (p) => `
