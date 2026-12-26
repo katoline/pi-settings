@@ -1,4 +1,4 @@
-import { closeSync, existsSync, openSync, readFileSync, readSync } from "node:fs";
+import { closeSync, existsSync, lstatSync, openSync, readFileSync, readSync } from "node:fs";
 import path from "node:path";
 import type {
   AgentBeforeSettleEventResult,
@@ -604,6 +604,12 @@ export function registerFlow(pi: ExtensionAPI, rt: Runtime, deps: FlowDeps = {})
         return;
       }
       try {
+        // シンボリックリンクはリンク先を読まず、本文を省略する（秘密ファイルを指していても辿らない）
+        if (lstatSync(path.join(root, file)).isSymbolicLink()) {
+          diff += `\n+++ ${label}（シンボリックリンク）: ${file}\n`;
+          omittedFiles.push({ path: file, reason: "シンボリックリンクのため本文は省略" });
+          return;
+        }
         // 新規ファイルは先頭 20KB バイトだけを読み、全体をメモリに読まない
         const fd = openSync(path.join(root, file), "r");
         let buf: Buffer;

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
@@ -760,6 +760,25 @@ test("harness_review: 未追跡ファイルは先頭 20KB バイトだけを読�
   const task = h.reviewTasks[0] ?? "";
   assert.ok(task.includes(head));
   assert.ok(!task.includes("TAIL_MARKER_AFTER_20KB"));
+});
+
+test("harness_review: 未追跡のシンボリックリンクはリンク先を読まず本文を省略する", async () => {
+  const h = setup({
+    rt: { plan: reviewPlan() },
+    repo: true,
+    untracked: ["config-link", "normal.txt"],
+  });
+  writeFileSync(path.join(h.ctx.cwd, ".env"), "SECRET_LINK_MARKER=secret-value\n");
+  symlinkSync(".env", path.join(h.ctx.cwd, "config-link"));
+  writeFileSync(path.join(h.ctx.cwd, "normal.txt"), "NORMAL_UNTRACKED_BODY\n");
+  await h.tool("harness_review");
+  const task = h.reviewTasks[0] ?? "";
+  assert.ok(!task.includes("SECRET_LINK_MARKER"));
+  assert.ok(!task.includes("secret-value"));
+  assert.match(task, /\+\+\+ 新規ファイル（シンボリックリンク）: config-link/);
+  assert.match(task, /## 本文を省略したファイル/);
+  assert.match(task, /- config-link: シンボリックリンクのため本文は省略/);
+  assert.ok(task.includes("+NORMAL_UNTRACKED_BODY"));
 });
 
 test("harness_review: 未追跡ファイルは名前を差分の切り詰めと独立に渡し、秘密・バイナリ・51 件目以降は省略理由つきで渡す", async () => {
