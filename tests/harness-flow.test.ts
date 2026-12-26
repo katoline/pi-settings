@@ -1411,3 +1411,44 @@ test("harness_verify: git ls-files が失敗したとき指紋を一致させず
   assert.match(msg, /変更がありました/);
   assert.notEqual(h.rt.plan?.items[0]?.status, "done");
 });
+
+test("harness_review: 差分の取得に失敗したら、差分なしと区別してエラーにし、記録しない", async () => {
+  for (const failing of [
+    "diff --name-only --no-renames -z HEAD",
+    "diff --stat HEAD",
+    "diff HEAD",
+    "ls-files --others --exclude-standard -z",
+    "rev-parse --verify HEAD",
+  ]) {
+    const h = setup({
+      rt: { plan: reviewPlan() },
+      repo: true,
+      git: (args) => {
+        if (args.join(" ") === failing) return { code: 1, stdout: "" };
+        return undefined;
+      },
+    });
+    const msg = await h.toolText("harness_review");
+    assert.match(msg, /差分を取得できませんでした/, failing);
+    assert.match(msg, /git の状態を確認して/, failing);
+    assert.doesNotMatch(msg, /差分がありません/, failing);
+    assert.doesNotMatch(msg, /git のリポジトリの外/);
+    assert.equal(h.rt.plan?.reviews.length, 0, failing);
+    assert.equal(h.reviewTasks.length, 0, failing);
+  }
+});
+
+test("harness_review: git rev-parse --show-toplevel がリポジトリ外以外の理由で失敗したら、外扱いにしない", async () => {
+  const h = setup({
+    rt: { plan: reviewPlan() },
+    repo: true,
+    git: (args) => {
+      if (args.join(" ") === "rev-parse --show-toplevel") return { code: 1, stdout: "" };
+      return undefined;
+    },
+  });
+  const msg = await h.toolText("harness_review");
+  assert.match(msg, /差分を取得できませんでした/);
+  assert.doesNotMatch(msg, /git のリポジトリの外/);
+  assert.equal(h.rt.plan?.reviews.length, 0);
+});

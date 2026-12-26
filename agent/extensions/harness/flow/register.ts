@@ -532,30 +532,60 @@ export function registerFlow(pi: ExtensionAPI, rt: Runtime, deps: FlowDeps = {})
   });
 
   // ---- Check: 独立レビュー ----
-  async function diffAgainstBase(ctx: ExtensionContext): Promise<{
+  type DiffMaterial = {
     baseRef: string;
     stat: string;
     diff: string;
     untrackedFiles: string[];
     omittedFiles: { path: string; reason: string }[];
-  } | null> {
-    const root = await gitRoot(ctx);
-    if (!root) return null;
+  };
+  async function diffAgainstBase(
+    ctx: ExtensionContext,
+  ): Promise<DiffMaterial | { error: string } | null> {
+    const errorOf = (args: string[], r: { code: number; stderr: string; stdout: string }) =>
+      `git ${args.slice(0, 2).join(" ")}: ${
+        (r.stderr || r.stdout).trim().slice(0, 200) || `終了コード ${r.code}`
+      }`;
+    const rootArgs = ["rev-parse", "--show-toplevel"];
+    const rootRes = await pi.exec("git", rootArgs, { cwd: ctx.cwd, timeout: 5000 });
+    if (rootRes.code !== 0) {
+      // リポジトリの外だけを「差分を作れない」として扱い、それ以外の失敗は取得失敗にする
+      if (/not a git repository/i.test(rootRes.stderr)) return null;
+      return { error: errorOf(rootArgs, rootRes) };
+    }
+    const root = rootRes.stdout.trim();
+    if (!root) return { error: errorOf(rootArgs, rootRes) };
     const run = async (args: string[]) => {
-      const r = await pi.exec("git", args, {
+      return await pi.exec("git", args, {
         cwd: root,
         timeout: 30000,
         maxBuffer: 32 * 1024 * 1024,
       });
+    };
+    const optional = async (args: string[]) => {
+      const r = await run(args);
       return r.code === 0 ? r.stdout : "";
     };
-    const hasHead = (await run(["rev-parse", "--verify", "HEAD"])).trim() !== "";
-    const originHead = (await run(["symbolic-ref", "--short", "refs/remotes/origin/HEAD"])).trim();
+    const headArgs = ["rev-parse", "--verify", "HEAD"];
+    const headRes = await run(headArgs);
+    let hasHead: boolean;
+    if (headRes.code === 0) {
+      hasHead = headRes.stdout.trim() !== "";
+    } else if (
+      /needed a single revision|unknown revision|ambiguous argument '?HEAD'?/i.test(headRes.stderr)
+    ) {
+      hasHead = false;
+    } else {
+      return { error: errorOf(headArgs, headRes) };
+    }
+    const originHead = (
+      await optional(["symbolic-ref", "--short", "refs/remotes/origin/HEAD"])
+    ).trim();
     let baseName: string | undefined;
     let mergeBase = "";
     if (hasHead) {
       for (const candidate of reviewBaseCandidates(originHead, rt.config.defaultBranches)) {
-        const mb = (await run(["merge-base", "HEAD", candidate])).trim();
+        const mb = (await optional(["merge-base", "HEAD", candidate])).trim();
         if (mb) {
           baseName = candidate;
           mergeBase = mb;
@@ -602,8 +632,15 @@ export function registerFlow(pi: ExtensionAPI, rt: Runtime, deps: FlowDeps = {})
     };
     if (!hasHead) {
       // 最初のコミットが無いリポジトリでは、ステージ済みのファイルも新規ファイルとして含める
-      const staged = parseNul(await run(["ls-files", "--cached", "-z"]));
-      const others = parseNul(await run(["ls-files", "--others", "--exclude-standard", "-z"]));
+      const stagedArgs = ["ls-files", "--cached", "-z"];
+      const stagedRes = await run(stagedArgs);
+      if (stagedRes.code !== 0) return { error: errorOf(stagedArgs, stagedRes) };
+      const othersArgs = ["ls-files", "--others", "--exclude-standard", "-z"];
+      const othersRes = await run(othersArgs);
+      if (othersRes.code !== 0) return { error: errorOf(othersArgs, othersRes) };
+      const staged = parseNul(stagedRes.stdout);
+      const others = parseNul(othersRes.stdout);
+      const stagedSet = new Set(staged);
       const newFiles = [...new Set([...staged, ...others])];
       for (const [index, file] of newFiles.entries()) {
         if (index >= 50) {
@@ -613,7 +650,7 @@ export function registerFlow(pi: ExtensionAPI, rt: Runtime, deps: FlowDeps = {})
           });
           continue;
         }
-        addNewFile(file, "ステージ済み");
+        addNewFile(file, stagedSet.has(file) ? "ステージ済み" : "未追跡");
       }
       return {
         baseRef: "初期状態（コミットなし）",
@@ -626,9 +663,10 @@ export function registerFlow(pi: ExtensionAPI, rt: Runtime, deps: FlowDeps = {})
     const baseRef = mergeBase || "HEAD";
     // 追跡済み（ステージ済みを含む）の秘密ファイルは、本文を reviewer に送らない。
     // 名前だけは「本文を省略したファイル」で伝える
-    const trackedChanged = parseNul(
-      await run(["diff", "--name-only", "--no-renames", "-z", baseRef]),
-    );
+    const nameArgs = ["diff", "--name-only", "--no-renames", "-z", baseRef];
+    const nameRes = await run(nameArgs);
+    if (nameRes.code !== 0) return { error: errorOf(nameArgs, nameRes) };
+    const trackedChanged = parseNul(nameRes.stdout);
     const secretTracked = trackedChanged.filter((file) => isSecretPath(file));
     for (const file of secretTracked) {
       omittedFiles.push({ path: file, reason: "秘密ファイルのため本文は省略" });
@@ -637,9 +675,18 @@ export function registerFlow(pi: ExtensionAPI, rt: Runtime, deps: FlowDeps = {})
     const excludeArgs = secretTracked.length
       ? ["--", ".", ...secretTracked.map((file) => `:(exclude,literal)${file}`)]
       : [];
-    let stat = await run(["diff", "--stat", baseRef, ...excludeArgs]);
-    diff = await run(["diff", baseRef, ...excludeArgs]);
-    const untracked = parseNul(await run(["ls-files", "--others", "--exclude-standard", "-z"]));
+    const statArgs = ["diff", "--stat", baseRef, ...excludeArgs];
+    const statRes = await run(statArgs);
+    if (statRes.code !== 0) return { error: errorOf(statArgs, statRes) };
+    let stat = statRes.stdout;
+    const diffArgs = ["diff", baseRef, ...excludeArgs];
+    const diffRes = await run(diffArgs);
+    if (diffRes.code !== 0) return { error: errorOf(diffArgs, diffRes) };
+    diff = diffRes.stdout;
+    const untrackedArgs = ["ls-files", "--others", "--exclude-standard", "-z"];
+    const untrackedRes = await run(untrackedArgs);
+    if (untrackedRes.code !== 0) return { error: errorOf(untrackedArgs, untrackedRes) };
+    const untracked = parseNul(untrackedRes.stdout);
     for (const [index, file] of untracked.entries()) {
       if (index >= 50) {
         omittedFiles.push({
@@ -684,6 +731,10 @@ export function registerFlow(pi: ExtensionAPI, rt: Runtime, deps: FlowDeps = {})
       if (!material)
         return text(
           "git のリポジトリの外では、差分を作れません。cwd が git リポジトリの外で独立レビューが必要な項目は、review: true を付けずに進め、必要なら plan_update の deferred（理由: cwd が git リポジトリの外で独立レビューできない）にしてください。",
+        );
+      if ("error" in material)
+        return text(
+          `差分を取得できませんでした: ${material.error}\n\ngit の状態を確認して、harness_review をやり直してください。`,
         );
       if (!material.diff.trim() && material.omittedFiles.length === 0)
         return text("差分がありません。レビューの対象がありません。");

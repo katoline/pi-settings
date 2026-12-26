@@ -25,7 +25,7 @@
 | `plan_status` | チェックリストの現在の状況 |
 | `plan_report` | すべての項目が済んだら、状態から完了報告を組み立てて返す。呼ぶと、計画に報告済み（`reported: true`）を保存し、その依頼の中では「計画の完了」（`rt.planCompleted`）になって完了の合図の条件を満たす。項目が残っていれば断る |
 | `harness_verify` | プロジェクトの検証コマンドを実行して記録する（「検証コマンドの探し方」）。作業ツリーの指紋は、検証コマンドを実行したあとに取る（コマンドが生成したファイルも含める）。失敗したコマンドの出力は、モデルへ返す結果には末尾 4000 文字まで載せ、計画に保存する検証の summary は 300 文字に要約する。検証コマンドが無いときは、計画があれば「未検証」として記録し、計画が無ければ記録せずにその旨を返す（どちらも `.harness/verify.json` の案内を返す） |
-| `harness_review` | 差分と要件（`requirements` を省略すると、計画の `kind: change` のうち進行中・完了の項目の完了条件。上書き可。再レビュー時の `notes` = 前回の指摘への対応）を reviewer に渡し、判定を記録する。該当する要件が無ければ、計画があるときは項目を `in_progress` にするか `requirements` を渡すよう返し、計画が無いときは `requirements` を渡すよう返す。git のリポジトリの外では実行できない。却下のときは指摘の先頭（最大 8000 文字）を `feedback` として記録し、再レビューで渡す |
+| `harness_review` | 差分と要件（`requirements` を省略すると、計画の `kind: change` のうち進行中・完了の項目の完了条件。上書き可。再レビュー時の `notes` = 前回の指摘への対応）を reviewer に渡し、判定を記録する。該当する要件が無ければ、計画があるときは項目を `in_progress` にするか `requirements` を渡すよう返し、計画が無いときは `requirements` を渡すよう返す。git のリポジトリの外では実行できない。差分を作る git コマンド（`diff`・`ls-files` など）が失敗したときは、空の差分（差分なし）と区別して「差分を取得できませんでした」とエラーを返し、レビューを記録しない。却下のときは指摘の先頭（最大 8000 文字）を `feedback` として記録し、再レビューで渡す |
 | `/plan` | 計画の状況を表示する。`/plan resume` で一時停止を解いて再開（続きを促すメッセージで新しい実行を始める）、`/plan stop` で一時停止（完了済みの計画では断る）、`/plan clear` で計画を破棄する（破棄を保存するので、再開・ツリーの移動でも戻らない。`ask_user` を戻し、依頼の開始時の状態の差し込みもやめる） |
 
 ステータス行（`setStatus`）に「計画 完了数/項目数」と、実行中（▶）・一時停止（⏸）・完了（✔）を出す。
@@ -99,7 +99,7 @@ reviewer は、`subagent` ツールと同じ仕組み（`subagent/run.ts` の `r
 
 ### 件数・費用の数え直し
 
-`harness_review` が起動した子は、`subagent` と同じく `Runtime.subagentSpawns`・`childCost` に積み、`maxTotal` の上限にも数える（`agy` の子は使用量を返さないので費用は 0）。結果の `details` に `{ verdict, children: ChildResult[] }` を残し、`session_start`・`session_tree` の数え直し（`subagentTotals`）は、`subagent` の結果に加えて `harness_review` の `details.children` も足す。このため、再開・`/reload`・フォーク・ツリーの移動のあとも、レビューの分が 0 に戻らない。断られた呼び出し・差分なし・git の外で子を起動しなかったときは `details` が無く、数えない。
+`harness_review` が起動した子は、`subagent` と同じく `Runtime.subagentSpawns`・`childCost` に積み、`maxTotal` の上限にも数える（`agy` の子は使用量を返さないので費用は 0）。結果の `details` に `{ verdict, children: ChildResult[] }` を残し、`session_start`・`session_tree` の数え直し（`subagentTotals`）は、`subagent` の結果に加えて `harness_review` の `details.children` も足す。このため、再開・`/reload`・フォーク・ツリーの移動のあとも、レビューの分が 0 に戻らない。断られた呼び出し・差分なし・差分の取得失敗・git の外で子を起動しなかったときは `details` が無く、数えない。
 
 ## 完了報告
 
