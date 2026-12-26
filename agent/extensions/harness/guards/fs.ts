@@ -3,7 +3,15 @@ import type { GuardInput } from "../lib/types.ts";
 import { ALLOW, block, combine, type Verdict } from "../lib/verdict.ts";
 import { isInsideAllowedRoot, wordToAbsolute } from "./paths.ts";
 
-const DELETERS = new Set(["rm", "rmdir", "unlink", "shred", "trash", "trash-put", "gio-trash"]);
+export const DELETERS = new Set([
+  "rm",
+  "rmdir",
+  "unlink",
+  "shred",
+  "trash",
+  "trash-put",
+  "gio-trash",
+]);
 
 const roots = (input: GuardInput) =>
   [...input.config.workRoots, ...input.config.tempRoots].join("、");
@@ -26,11 +34,6 @@ function checkTargets(targets: Word[], inv: Invocation, input: GuardInput, label
   if (inv.viaXargs) {
     return block(
       `xargs 経由の${label}は、対象が実行時に決まるため禁止です。具体的なパスを指定してください。`,
-    );
-  }
-  if (inv.afterCd) {
-    return block(
-      `\`cd\` と組み合わせた${label}は禁止です。cd せずに、具体的なパス(絶対パス、または cwd からの相対パス)を指定してください。`,
     );
   }
   for (const word of targets) {
@@ -59,16 +62,30 @@ export function checkDelete(inv: Invocation, input: GuardInput): Verdict {
   }
   if (inv.name === "find") {
     const values = args.map((w) => w.value);
-    const execIdx = values.findIndex(
-      (v) => v === "-exec" || v === "-execdir" || v === "-ok" || v === "-okdir",
-    );
-    const execTarget = execIdx >= 0 ? values[execIdx + 1] : undefined;
-    const deleting =
-      values.includes("-delete") ||
-      (execTarget !== undefined && DELETERS.has(execTarget.split("/").pop() ?? ""));
+    let deleting = values.includes("-delete");
+    for (let j = 0; j < values.length && !deleting; j++) {
+      const v = values[j] as string;
+      if (v !== "-exec" && v !== "-execdir" && v !== "-ok" && v !== "-okdir") continue;
+      const target = values[j + 1];
+      if (target !== undefined && DELETERS.has(target.split("/").pop() ?? "")) deleting = true;
+    }
     if (!deleting) return ALLOW;
     const starts: Word[] = [];
-    for (const w of args) {
+    let i = 0;
+    while (i < args.length) {
+      const v = args[i]?.value ?? "";
+      if (v === "-H" || v === "-L" || v === "-P" || v.startsWith("-O")) {
+        i++;
+        continue;
+      }
+      if (v === "-D") {
+        i += 2;
+        continue;
+      }
+      break;
+    }
+    for (; i < args.length; i++) {
+      const w = args[i] as Word;
       if (w.value.startsWith("-") || w.value === "(" || w.value === "!") break;
       starts.push(w);
     }
@@ -84,11 +101,22 @@ export function checkDelete(inv: Invocation, input: GuardInput): Verdict {
   return ALLOW;
 }
 
-const KILL_PATTERNS = [/^\$\(\s*lsof\s+-ti\s*:\d{1,5}\s*\)$/, /^`\s*lsof\s+-ti\s*:\d{1,5}\s*`$/];
+const KILL_PATTERNS = [
+  /^\$\(\s*lsof\s+-ti\s*:?\d{1,5}\s+-sTCP:LISTEN\s*\)$/,
+  /^\$\(\s*lsof\s+-ti\s+tcp:\d{1,5}\s+-sTCP:LISTEN\s*\)$/,
+  /^\$\(\s*lsof\s+-sTCP:LISTEN\s+-ti\s+:?\d{1,5}\s*\)$/,
+  /^`\s*lsof\s+-ti\s+:?\d{1,5}\s+-sTCP:LISTEN\s*`$/,
+  /^`\s*lsof\s+-ti\s+tcp:\d{1,5}\s+-sTCP:LISTEN\s*`$/,
+  /^`\s*lsof\s+-sTCP:LISTEN\s+-ti\s+:?\d{1,5}\s*`$/,
+];
+const OLD_KILL_PATTERNS = [
+  /^\$\(\s*lsof\s+-ti\s*:\d{1,5}\s*\)$/,
+  /^`\s*lsof\s+-ti\s*:\d{1,5}\s*`$/,
+];
 
 export function checkProcess(inv: Invocation): Verdict {
   const stop =
-    "プロセスの停止は、`kill $(lsof -ti :<ポート>)` か、PID を指定した `kill <PID>` だけにしてください。";
+    "プロセスの停止は、`kill $(lsof -ti :<ポート> -sTCP:LISTEN)` か、PID を指定した `kill <PID>` だけにしてください。";
   if (
     inv.name === "pkill" ||
     inv.name === "killall" ||
@@ -103,6 +131,9 @@ export function checkProcess(inv: Invocation): Verdict {
   if (inv.name !== "kill") return ALLOW;
   if (inv.viaXargs) return block(`xargs 経由の kill は禁止です。${stop}`);
   const args = inv.args;
+  // `kill -l` / `-L` / `--list` はシグナルの一覧表示なので、プロセスを止めない
+  const firstArg = (args[0] as Word | undefined)?.value ?? "";
+  if (firstArg === "-l" || firstArg === "-L" || firstArg === "--list") return ALLOW;
   // シグナルの指定は、先頭の 1 つだけ読み飛ばす(-9、-KILL、-s KILL、-n 9)。
   // 2 つ目以降の `-1` などは、プロセスグループの指定(全プロセスの停止)なので対象として検査する
   let i = 0;
@@ -114,6 +145,11 @@ export function checkProcess(inv: Invocation): Verdict {
   for (const t of targets) {
     if (t.dynamic) {
       if (!KILL_PATTERNS.some((re) => re.test(t.value))) {
+        if (OLD_KILL_PATTERNS.some((re) => re.test(t.value))) {
+          return block(
+            `\`$(lsof -ti :<ポート>)\` は、待ち受けているプロセスだけでなく接続中のクライアントも停止しうるため禁止です。${stop}`,
+          );
+        }
         return block(`kill の対象を、ほかの変数やコマンド置換で組み立てないでください。${stop}`);
       }
       continue;

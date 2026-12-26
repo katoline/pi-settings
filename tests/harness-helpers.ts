@@ -14,7 +14,7 @@ export const config: HarnessConfig = {
     `${HOME}/Dev/humanoid`,
   ],
   tempRoots: ["$TMPDIR", "/tmp/claude-*", "/tmp/pi-*"],
-  protectedGlobalPaths: [`${HOME}/Dev/seino914/dotfiles`],
+  protectedGlobalPaths: [`${HOME}/Dev/seino914/dotfiles`, `${HOME}/Dev/kaishi/ubuntu-dotfiles`],
   protectedHarnessPaths: [`${HOME}/.pi/agent`],
   defaultBranches: ["main", "master"],
   selectModelOnStartup: false,
@@ -79,8 +79,8 @@ export const inv = (cmd: string) => {
   return found;
 };
 
-// テスト用のダミーのトークン。秘匿の確認に使う。/pr のフックの秘密情報の検査
-// （~/.claude/hooks/lib/scan-secrets.sh）に当たらないよう、トークンの形をファイルに書かず、実行時に組み立てる
+// テスト用のダミーのトークン。秘匿の確認に使う。秘密情報の形をテストファイルに
+// 直書きしないよう、実行時に組み立てる
 const join = (...parts: string[]) => parts.join("");
 export const FAKE = {
   ghp: join("gh", "p_", "abcdefghijklmnopqrstuvwxyz0123456789"),
