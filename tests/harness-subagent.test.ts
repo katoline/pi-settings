@@ -10,7 +10,6 @@ import {
   loadAgents,
   parseAgentFile,
 } from "../agent/extensions/harness/subagent/agents.ts";
-import { agyModel, buildAgyArgs, runAgyChild } from "../agent/extensions/harness/subagent/agy.ts";
 import {
   absorbEvent,
   buildChildArgs,
@@ -79,28 +78,6 @@ test("役割のディレクトリを読む(name と description がないもの�
   assert.deepEqual(loadAgents(path.join(tmp, "nope")), []);
 });
 
-test("役割の定義: backend は agy のときだけ採用し、agy_model を読む(model の扱いは変えない)", () => {
-  const dir = path.join(tmp, "agents-backend");
-  mkdirSync(dir, { recursive: true });
-  writeFileSync(
-    path.join(dir, "a.md"),
-    "---\nname: a\ndescription: A\nbackend: agy\nagy_model: gemini-4-neon-high\nmodel: google/gemini\n---\nA",
-  );
-  writeFileSync(
-    path.join(dir, "b.md"),
-    "---\nname: b\ndescription: B\nbackend: pi\nagy_model: gemini-4-neon-low\n---\nB",
-  );
-  writeFileSync(path.join(dir, "c.md"), "---\nname: c\ndescription: C\n---\nC");
-  const agents = Object.fromEntries(loadAgents(dir).map((a) => [a.name, a]));
-  assert.equal(agents.a?.backend, "agy");
-  assert.equal(agents.a?.agyModel, "gemini-4-neon-high");
-  assert.equal(agents.a?.model, "google/gemini");
-  assert.equal(agents.b?.backend, undefined); // 知らない backend は無視する
-  assert.equal(agents.b?.agyModel, "gemini-4-neon-low");
-  assert.equal(agents.c?.backend, undefined);
-  assert.equal(agents.c?.agyModel, undefined);
-});
-
 test("子の起動引数: ハーネスの拡張だけを読み込み、会話は保存しない", () => {
   const args = buildChildArgs(spec());
   assert.deepEqual(args.slice(0, 8), [
@@ -134,36 +111,6 @@ test("子の環境変数: PI_SUBAGENT=1 と役割を渡す", () => {
   assert.equal(env.PI_SUBAGENT_ROLE, "worker");
   assert.equal(env.PI_HARNESS_PARENT_SESSION, "s1");
   assert.equal(env.PATH, "/bin");
-});
-
-test("agy の起動引数: 役割の指示と依頼を 1 つのプロンプトにし、モデルは agy_model → model → 引数の順", () => {
-  const role = { ...agent, instructions: "役割の指示" };
-  assert.deepEqual(buildAgyArgs({ agent: role, task: "x を調べる", model: "session/model" }), [
-    "-p",
-    "役割の指示\n\n## 依頼\nx を調べる",
-    "--model",
-    "session/model",
-    "--output-format",
-    "text",
-  ]);
-  const byModel = buildAgyArgs({
-    agent: { ...role, model: "google/gemini" },
-    task: "t",
-    model: "session/model",
-  });
-  assert.equal(byModel[byModel.indexOf("--model") + 1], "google/gemini");
-  const byAgyModel = buildAgyArgs({
-    agent: { ...role, model: "google/gemini", agyModel: "gemini-4-neon-high" },
-    task: "t",
-    model: "session/model",
-  });
-  assert.equal(byAgyModel[byAgyModel.indexOf("--model") + 1], "gemini-4-neon-high");
-  assert.equal(
-    agyModel({ agyModel: "gemini-4-neon-low", model: "google/gemini" }),
-    "gemini-4-neon-low",
-  );
-  assert.equal(agyModel({ model: "google/gemini" }), "google/gemini");
-  assert.equal(agyModel({}), undefined);
 });
 
 function blank(): ChildResult {
@@ -316,8 +263,7 @@ test("usageRecord: 子がモデルを返さないときは、役割に指定し�
   );
 });
 
-test("usageRecord: 記録しない子は undefined（agy 相当でプロバイダー無し、ターン 0、すべて 0）", () => {
-  // agy の子は使用量を返さないので、プロバイダーが無い
+test("usageRecord: 記録しない子は undefined（プロバイダー無し、ターン 0、すべて 0）", () => {
   assert.equal(usageRecord(usageResult({ provider: undefined })), undefined);
   // 中断・起動の失敗（ターン 0）
   assert.equal(usageRecord(usageResult({ usage: emptyUsage() })), undefined);
@@ -497,110 +443,6 @@ test("中断(abort)で止める", async () => {
   const controller = new AbortController();
   setTimeout(() => controller.abort(), 100);
   const r = await runChild(spec({ cwd: tmp }), {
-    invocation,
-    timeoutMs: 30_000,
-    signal: controller.signal,
-  });
-  assert.equal(r.aborted, true);
-});
-
-test("agy の子: stdout 全体を報告にし、モデルは agy/<id>、使用量は 0", async () => {
-  const invocation = fakeChild("process.stdout.write('  調査の結果です  \\n\\n');");
-  const r = await runAgyChild(
-    spec({ cwd: tmp, agent: { ...agent, agyModel: "gemini-4-neon-high" } }),
-    { invocation, timeoutMs: 10_000 },
-  );
-  assert.equal(r.output, "調査の結果です");
-  assert.equal(r.model, "agy/gemini-4-neon-high");
-  assert.deepEqual(r.usage, emptyUsage());
-  assert.equal(r.exitCode, 0);
-  assert.equal(r.writable, true);
-  assert.equal(isFailed(r), false);
-});
-
-test("agy の子: モデルは agy_model → model → 依頼のモデルの順。読み取り専用の役割は書き込み可にしない", async () => {
-  const invocation = fakeChild("process.stdout.write('ok');");
-  const byModel = await runAgyChild(
-    spec({ cwd: tmp, agent: { ...agent, model: "google/gemini", tools: ["read", "ls"] } }),
-    { invocation, timeoutMs: 10_000 },
-  );
-  assert.equal(byModel.model, "agy/google/gemini");
-  assert.equal(byModel.writable, false);
-  const bySpec = await runAgyChild(spec({ cwd: tmp }), { invocation, timeoutMs: 10_000 });
-  assert.equal(bySpec.model, "agy/opencode-go/deepseek-v4.1-flash");
-});
-
-test("agy の子: UTF-8 の出力がマルチバイト文字の途中で分割されても欠けない", async () => {
-  const text = "調査の結果です。日本語。\n";
-  const invocation = fakeChild(`
-    const out = Buffer.from(${JSON.stringify(text)}, "utf8");
-    const idx = out.indexOf(Buffer.from("調"));
-    const split = idx + 1;
-    process.stdout.write(out.subarray(0, split));
-    setTimeout(() => process.stdout.write(out.subarray(split)), 30);
-  `);
-  const r = await runAgyChild(spec({ cwd: tmp }), { invocation, timeoutMs: 10_000 });
-  assert.equal(r.output, "調査の結果です。日本語。");
-});
-
-test("agy の子: 出力の上限は UTF-8 の 50KB で、絵文字や日本語の途中で切らない", async () => {
-  const invocation = fakeChild('process.stdout.write("😀あ".repeat(12000));');
-  const r = await runAgyChild(spec({ cwd: tmp }), { invocation, timeoutMs: 10_000 });
-  assert.ok(Buffer.byteLength(r.output, "utf8") <= OUTPUT_CAP);
-  assert.ok(!r.output.includes("\uFFFD"));
-  assert.match(r.output, /出力が上限\(50KB=51200 バイト\)を超えたため、途中で切りました/);
-});
-
-test("agy の子: 出力が上限を超えても末尾の判定マーカーを残す", async () => {
-  for (const [marker, verdict] of [
-    ["<approved/>", "approved"],
-    ["<disapproved/>", "disapproved"],
-  ] as const) {
-    const text = `${"あ".repeat(20000)}\n${marker}`;
-    const invocation = fakeChild(`process.stdout.write(${JSON.stringify(text)});`);
-    const r = await runAgyChild(spec({ cwd: tmp }), { invocation, timeoutMs: 10_000 });
-    assert.ok(Buffer.byteLength(r.output, "utf8") <= OUTPUT_CAP, marker);
-    assert.ok(!r.output.includes("\uFFFD"), marker);
-    assert.equal(
-      r.output
-        .split("\n")
-        .map((l) => l.trim())
-        .filter(Boolean)
-        .at(-1),
-      marker,
-    );
-    assert.equal(parseVerdict(r.output), verdict, marker);
-  }
-});
-
-test("agy の子: 失敗したら、終了コードと stderr を返す", async () => {
-  const invocation = fakeChild("console.error('agy boom'); process.exit(2);");
-  const r = await runAgyChild(spec({ cwd: tmp }), { invocation, timeoutMs: 10_000 });
-  assert.equal(r.exitCode, 2);
-  assert.match(r.stderr, /agy boom/);
-  assert.equal(isFailed(r), true);
-});
-
-test("agy の子: シグナルで終わったら、失敗として返す", async () => {
-  const invocation = fakeChild('process.kill(process.pid, "SIGTERM");');
-  const r = await runAgyChild(spec({ cwd: tmp }), { invocation, timeoutMs: 10_000 });
-  assert.notEqual(r.exitCode, 0);
-  assert.equal(isFailed(r), true);
-});
-
-test("agy の子: 時間切れで止める", async () => {
-  const invocation = fakeChild("setTimeout(() => {}, 60000);");
-  const r = await runAgyChild(spec({ cwd: tmp }), { invocation, timeoutMs: 200 });
-  assert.equal(r.timedOut, true);
-  assert.equal(r.aborted, false);
-  assert.equal(isFailed(r), true);
-});
-
-test("agy の子: 中断(abort)で止める", async () => {
-  const invocation = fakeChild("setTimeout(() => {}, 60000);");
-  const controller = new AbortController();
-  setTimeout(() => controller.abort(), 100);
-  const r = await runAgyChild(spec({ cwd: tmp }), {
     invocation,
     timeoutMs: 30_000,
     signal: controller.signal,
@@ -792,34 +634,6 @@ test("describeAgents: description に「書き込み可」があれば重ねて�
   assert.doesNotMatch(bundled, /書き込み可。書き込み可/);
 });
 
-test("subagent ツール: backend: agy の役割は agy を起動し、モデルを agy/<id> で表示する", async () => {
-  const s = register();
-  writeFileSync(
-    path.join(s.agentDir, "agents", "agy-reviewer.md"),
-    "---\nname: agy-reviewer\ndescription: レビュー\nbackend: agy\nagy_model: gemini-4-neon-high\ntools: read, grep, find, ls\n---\nレビューする",
-  );
-  // PATH の先頭に、agy の代わりに引数を並べて出す偽のコマンドを置く
-  const bin = path.join(tmp, `bin-${Math.random().toString(36).slice(2)}`);
-  mkdirSync(bin, { recursive: true });
-  writeFileSync(path.join(bin, "agy"), '#!/bin/sh\nprintf "%s\\n" "$@"\n', { mode: 0o755 });
-  const basePath = process.env.PATH;
-  process.env.PATH = `${bin}:${basePath ?? ""}`;
-  try {
-    const r = await s.run([{ agent: "agy-reviewer", title: "レビュー", task: "差分を確認する" }]);
-    const d = (r.details as ChildResult[])[0];
-    assert.equal(d?.model, "agy/gemini-4-neon-high");
-    assert.match(d?.output ?? "", /レビューする/);
-    assert.match(d?.output ?? "", /## 依頼\n差分を確認する/);
-    assert.equal(d?.writable, false);
-    assert.equal(isFailed(d as ChildResult), false);
-    assert.match(s.notified[0] ?? "", /agy\/gemini-4-neon-high/);
-    // agy の子は使用量を返さないので、pi の usage エントリには記録しない
-    assert.deepEqual(s.usages, []);
-  } finally {
-    process.env.PATH = basePath;
-  }
-});
-
 /** 起動する `pi` を差し替える（`child.ts` の `piInvocation` は `process.argv[1]` を見る） */
 async function withFakePi<T>(body: string, fn: () => Promise<T>): Promise<T> {
   const file = path.join(tmp, `fake-pi-${Math.random().toString(36).slice(2)}.mjs`);
@@ -887,7 +701,6 @@ test("subagent ツール: pi.appendUsage が失敗しても、子の結果は返
   // 記録に失敗しても、費用の合計は積む
   assert.equal(s.rt.childCost, 0.01);
 });
-
 test("subagent ツール: 未知の役割・件数の上限・セッションの合計の上限は、子を起動せずに断る", async () => {
   const a = register();
   assert.match((await a.run([task("nobody")]))?.content[0]?.text ?? "", /未知の役割: nobody/);

@@ -8,10 +8,6 @@ export interface AgentDef {
   tools?: string[];
   /** 未指定なら、`/subagent-model` で選んだモデル(既定: OpenCode Go の DeepSeek V4.1 Flash) */
   model?: string;
-  /** 子を動かすバックエンド。`agy` のときだけ Antigravity CLI を使う(知らない値は無視する) */
-  backend?: "agy";
-  /** `agy` に渡すモデル。未指定なら `model`、どちらも無ければ `/subagent-model` */
-  agyModel?: string;
   /** 役割の指示(本文) */
   instructions: string;
 }
@@ -44,8 +40,6 @@ export function loadAgents(dir: string): AgentDef[] {
       description: meta.description,
       ...(tools && tools.length > 0 ? { tools } : {}),
       ...(meta.model ? { model: meta.model } : {}),
-      ...(meta.backend === "agy" ? { backend: "agy" as const } : {}),
-      ...(meta.agy_model ? { agyModel: meta.agy_model } : {}),
       instructions: body,
     });
   }

@@ -93,7 +93,7 @@ flowchart TD
   C1 -- 失敗 --> ACT["Act: 直す（差し戻しに数える）"]
   ACT --> D
   C1 -- 成功 --> C2{"挙動に関わる変更?"}
-  C2 -- はい --> R["harness_review<br/>reviewer（agy の Gemini 4 Neon）が差分と要件だけを見る"]
+  C2 -- はい --> R["harness_review<br/>reviewer（Opus 5.6）が差分と要件だけを見る"]
   R -- 却下 --> ACT
   R -- 承認 --> DONE["plan_update で done（根拠つき）"]
   C2 -- いいえ --> DONE
@@ -149,14 +149,12 @@ flowchart TD
   Split -- "scout・planner・reviewer（読み取り専用）" --> Par["最大 4 件を並列に動かす"]
   Split -- "worker（書き込み可）" --> Ser["1 件ずつ順番に動かす"]
   Par --> Child["子プロセス<br/>pi --mode json -p --no-session<br/>harness 拡張だけを読む<br/>PI_SUBAGENT=1・subagent.md の指示"]
-  Par --> Agy["agy（Antigravity CLI）<br/>backend: agy の役割（planner・reviewer）"]
   Ser --> Child
-  Agy --> Rpt
   Child --> Rpt["報告: 変更ファイル・検証・未解決点<br/>費用はセッションに残り /usage に出る"]
   Rpt --> Main
 ```
 
-- 子のモデルの既定は `opencode-go/deepseek-v4.1-flash`（`/subagent-model` で変えられる）。`backend: agy` の役割（`planner`・`reviewer`）は Antigravity CLI の Gemini 4 Neon（`agy_model: gemini-4-neon-high`）で動く（`agy` が無い環境ではその役割は起動エラーになる。pi で動かすなら、役割の定義から `backend` を外すと `model` の `anthropic/claude-opus-5-6` で動く。[017](../decisions/017-agy-review-and-plan.md)）
+- 子のモデルの既定は `opencode-go/deepseek-v4.1-flash`（`/subagent-model` で変えられる）。`planner`・`reviewer` は `anthropic/claude-opus-5-6`（Opus 5.6）に固定
 - 子は質問・commit・push・PR ができない。1 件の時間切れは 900 秒
 
 ## 6. そのほかの部品

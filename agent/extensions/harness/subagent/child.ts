@@ -32,7 +32,7 @@ export interface ChildResult {
   timedOut: boolean;
   /** 書き込み可の役割で動かした（読み取り専用ではない） */
   writable: boolean;
-  /** 子の最後の assistant メッセージのプロバイダー（agy の子は返さないので無い） */
+  /** 子の最後の assistant メッセージのプロバイダー */
   provider?: string;
   /** 子の最後の assistant メッセージのモデル（`provider/id` ではない ID だけ） */
   usageModel?: string;
@@ -141,7 +141,7 @@ export function absorbEvent(result: ChildResult, event: JsonEvent): void {
   result.usage.cacheWrite += msg.usage?.cacheWrite ?? 0;
   result.usage.totalTokens += msg.usage?.totalTokens ?? 0;
   result.usage.cost += msg.usage?.cost?.total ?? 0;
-  // 費用を pi の usage エントリに記録するときの、プロバイダーとモデル名（agy の子は返さないので、前の値を残す）
+  // 費用を pi の usage エントリに記録するときの、プロバイダーとモデル名（返さないメッセージでは前の値を残す）
   if (msg.provider) result.provider = msg.provider;
   if (msg.model) result.usageModel = msg.model;
   if (msg.stopReason) result.stopReason = msg.stopReason;
@@ -157,7 +157,7 @@ export function absorbEvent(result: ChildResult, event: JsonEvent): void {
 
 /**
  * 子の使用量を、セッションに記録する `pi.appendUsage()` の形にする。記録しないときは undefined。
- * - プロバイダーが分からない子（agy の子は使用量を返さない）
+ * - プロバイダーが分からない子
  * - ターンが 0（中断・起動の失敗）
  * - キャッシュの分も含めて、すべて 0
  * モデルは、子が返した ID を使う（`provider/id` ではない）。返さなければ、役割に指定したモデルの ID。

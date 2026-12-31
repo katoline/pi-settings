@@ -34,7 +34,7 @@
 - Codex と Go は 60 秒ごとに取得する（リクエストのタイムアウトは 12 秒）。`agent_end` のときにも、前回の取得から 60 秒未満でも即時に取り直す
 - Codex の窓は `limit_window_seconds` で判定する（18000 = 5 時間、604800 = 週）。その窓が無いプランでは、返ってきた窓（例：30 日）を出す
 - Anthropic の額は、セッションの全エントリ（`getEntries()`。`/tree` で捨てた分岐も含む。捨てた分岐の分も課金済みのため。pi 本体のフッターと同じ数え方）のうち、プロバイダーが `anthropic` の assistant メッセージと `type: "usage"` エントリの `usage.cost.total` を合計する。小数 2 桁に丸める
-- サブエージェントの費用は、セッションに `type: "usage"` のエントリとして入る（`subagent/run.ts` が、子の結果ごとに `pi.appendUsage({kind: "subagent", ...})` を呼ぶ。モデルは ID だけ。agy の子は使用量を返さないので記録しない）。Anthropic の額はこのエントリから数えるので、子の費用が二重に入らない
+- サブエージェントの費用は、セッションに `type: "usage"` のエントリとして入る（`subagent/run.ts` が、子の結果ごとに `pi.appendUsage({kind: "subagent", ...})` を呼ぶ。モデルは ID だけ）。Anthropic の額はこのエントリから数えるので、子の費用が二重に入らない
 - 過去のセッション（ハーネスが `appendUsage` を呼ぶ前に動いたもの。pi 1.10.0 より前を含む）は、子の費用がツール結果の details にしかない。details からは Anthropic の額に入れないので、その分は Anthropic の額と「うちサブエージェント」に出ない（サブエージェントの行には、details から数えて出る）
 - サブエージェントの件数・内訳は、セッションの全エントリ（捨てた分岐も含む）の `subagent`・`harness_review` のツール結果の `details`（`harness_review` は `details.children`）にある子の結果から、子の `model`（`provider/id`）と `usage.cost` でプロバイダーごとに数える（件数は `subagentTotals` と同じ数え方）。`details` が無い結果（断られた呼び出し）は数えない。プロバイダーが読めない子は `unknown`
 - Anthropic の額（usage エントリ）と、サブエージェントの行（details）は別の出どころなので、同じ子の費用が両方に出る。足すと二重になる
