@@ -37,7 +37,8 @@ export function renderReport(plan: Plan): string {
     lines.push(`- ${label}: \`${v.command}\` — ${v.summary}`);
   }
   const lv = latestVerification(plan);
-  if (lv && !lv.ok) lines.push("- 最後の検証は失敗しています。");
+  if (lv && !lv.ok)
+    lines.push(lv.aborted ? "- 最後の検証は中断されています。" : "- 最後の検証は失敗しています。");
 
   lines.push("", "## 独立レビュー");
   if (plan.reviews.length === 0)

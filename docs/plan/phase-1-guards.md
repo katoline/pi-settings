@@ -20,7 +20,7 @@ pi が実行しようとするツール呼び出し（bash・read・write・edit
 - [x] fail-closed：判定中に例外が起きたら拒否する（pi はフックが例外を投げるとツールを実行してしまうため）
 - [x] git ガード：既定ブランチへの commit・push・merge、force push、`--no-verify`、push でのリモートブランチの削除（マージ済みかどうかにかかわらず常に。決定 003）、サブエージェントからの commit・push・PR の書き込みを拒否する。移植元で許可制だった `reset --hard`・`rebase`・`--amend` などは拒否にする
 - [x] マージ：bash からの `gh pr merge` と `gh api` でのマージは、フェーズ 5 までは今の `git-guard` と同じ「依頼があれば確認ダイアログ、無ければ黙って拒否」を引き継ぐ（フェーズ 5 で専用ツールに置き換える）
-- [x] 削除・プロセス停止のガード：削除は作業ルートと一時領域の内側だけ。`pkill` / `killall` は拒否、`kill` は PID 指定と `$(lsof -ti :ポート)` だけ
+- [x] 削除・プロセス停止のガード：削除は作業ルートと一時領域の内側だけ。`pkill` / `killall` は拒否、`kill` は PID 指定と `$(lsof -ti :ポート -sTCP:LISTEN)` だけ
 - [x] インストールのガード：`sudo` は拒否。`brew` / `npm -g` / `pip --user` / `nix profile` / `darwin-rebuild` / `home-manager switch` などは拒否（決定 005）。保護パスへの書き込みも拒否（作業ディレクトリがその内側なら許可）
 - [x] 秘密情報のガード：秘密ファイルの読み取り・出力、環境変数の一覧出力を拒否。ツールの出力に含まれるトークン類を `[秘匿]` に置き換える（`tool_result`）
 - [x] write / edit ツール：既定ブランチ上でのリポジトリ内の編集と、`.git` の中への書き込みを拒否する

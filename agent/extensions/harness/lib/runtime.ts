@@ -1,12 +1,12 @@
 import { realpathSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
-import type { Plan } from "../flow/plan.ts";
+import type { Plan, ReviewRecord } from "../flow/plan.ts";
 import { parseRef, SUBAGENT_DEFAULT } from "../models/catalog.ts";
 import { type HarnessConfig, loadConfig, resolveAgentDir } from "./config.ts";
 import type { FsProbe } from "./types.ts";
 
-/** ハーネス全体で共有する、実行時の事実（このフェーズではガードが使うものだけ） */
+/** ハーネス全体で共有する、実行時の事実 */
 export interface Runtime {
   config: HarnessConfig;
   /** サブエージェント（子プロセス）として起動された */
@@ -27,6 +27,8 @@ export interface Runtime {
   plan: Plan | undefined;
   /** 計画の完了報告（`plan_report`）を出した。完了の合図の条件。新しい依頼・計画の確定で戻る */
   planCompleted: boolean;
+  /** 計画が無いときにも、直前のレビューの判定と指摘を再レビューへ引き継ぐための記録 */
+  lastReview?: ReviewRecord;
   /**
    * ユーザーの直近の入力が、マージを依頼している（「マージ」「merge」を含む）。`harness_pr_merge` を
    * ツール一覧に出す条件。`/skill:` 展開前の生の入力で判定する（`flow/pr-tools.ts` が更新する）

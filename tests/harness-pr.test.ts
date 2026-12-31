@@ -102,8 +102,11 @@ test("CI の判定: pass / fail / pending / none（skipping は無視、cancel �
     "fail",
   );
   assert.equal(evaluateChecks([{ name: "a", bucket: "cancel" }]), "fail");
+  assert.equal(evaluateChecks([{ name: "a", bucket: "queued" }]), "error");
+  assert.equal(evaluateChecks([{ name: "a", bucket: "" }]), "error");
   assert.deepEqual(parseChecks('[{"name":"q","bucket":"pass"}]'), [{ name: "q", bucket: "pass" }]);
   assert.deepEqual(parseChecks("not json"), []);
+  assert.equal(judgeChecksResult({ code: 0, stdout: '[{"name":"a"}]', stderr: "" }).state, "error");
 });
 
 test("judgeChecksResult: チェックが無いと分かるのは、終了コード 1 と gh の「no checks reported」のときだけ", () => {
@@ -145,7 +148,10 @@ test("ブランチ保護の判定: ルールセットかクラシックの保護
   assert.equal(branchRulesRequirePr("[]"), false);
   assert.equal(branchRulesRequirePr("x"), null);
   assert.equal(judgeProtection(ok('[{"type":"pull_request"}]'), notFound), "protected");
-  assert.equal(judgeProtection(ok("[]"), ok("{}")), "protected");
+  assert.equal(judgeProtection(ok("[]"), ok("{}")), "unprotected");
+  assert.equal(judgeProtection(ok("[]"), ok('{"required_pull_request_reviews":{}}')), "protected");
+  assert.equal(judgeProtection(ok("[]"), ok('{"enforce_admins":true}')), "unprotected");
+  assert.equal(judgeProtection(ok("[]"), ok("not json")), "unknown");
   assert.equal(judgeProtection(ok("[]"), notFound), "unprotected");
   assert.equal(judgeProtection(denied, notFound), "unknown");
   assert.equal(judgeProtection(ok("[]"), denied), "unknown");
@@ -211,6 +217,14 @@ test("マージのゲート: サブエージェント・UI なし・CI の失敗
   assert.ok(!err.warnings.some((w) => /CI のチェックがありません/.test(w)));
 });
 
+test("harness_pr_merge の説明は、merge: true の項目だけを進行中でも数えないと書く", () => {
+  const h = harness(tmp);
+  const desc = h.descriptions.get("harness_pr_merge") ?? "";
+  assert.match(desc, /計画の最後に置いた merge: true のマージの項目/);
+  assert.match(desc, /進行中で数えないのは merge: true の項目だけ/);
+  assert.doesNotMatch(desc, /最後の項目だけ/);
+});
+
 test("マージのゲート: 計画の最後のマージの項目が進行中なら通り、ほかに未着手・進行中の項目があれば止める", () => {
   const r = proposePlan(
     "目的",
@@ -247,6 +261,43 @@ test("マージのゲート: 計画の最後のマージの項目が進行中な
   // マージの項目が未着手のまま: 止まる（着手時に in_progress にしてから呼ぶ）
   const mergePending = verified(status(base, { a: "done", pr: "done" }));
   assert.match(apply(mergePending).blockers.join(""), /未着手・進行中の項目が 1 件/);
+});
+
+test("マージのゲート: merge の項目が末尾でなくても、進行中の merge 項目は数えず、他の進行中は数える", () => {
+  const r = proposePlan(
+    "目的",
+    [
+      { id: "a", title: "A", acceptance: "x" },
+      { id: "pr", title: "PR を作る", acceptance: "x", kind: "task" },
+      { id: "merge", title: "マージする", acceptance: "マージ済み", kind: "task", merge: true },
+    ],
+    Date.now(),
+  );
+  assert.ok(r.ok);
+  // 追加項目などで merge 項目が末尾でなくなった位置（a, merge, pr）
+  const base: Plan = {
+    ...r.value,
+    confirmed: true,
+    items: [
+      r.value.items[0] as Plan["items"][number],
+      r.value.items[2] as Plan["items"][number],
+      r.value.items[1] as Plan["items"][number],
+    ],
+  };
+  const status = (p: Plan, s: Record<string, "pending" | "in_progress" | "done">): Plan => ({
+    ...p,
+    items: p.items.map((i) => ({ ...i, status: s[i.id] ?? i.status, evidence: "e" })),
+  });
+  const apply = (plan: Plan) => mergeGate(gateInput({ plan, planApplies: true }));
+
+  // 追加項目（末尾の pr）も完了していれば、進行中の merge 項目は数えない
+  const mergeInProgress = verified(status(base, { a: "done", pr: "done", merge: "in_progress" }));
+  assert.deepEqual(apply(mergeInProgress).blockers, []);
+  // 他の項目が進行中なら数える
+  const otherInProgress = verified(
+    status(base, { a: "done", pr: "in_progress", merge: "in_progress" }),
+  );
+  assert.match(apply(otherInProgress).blockers.join(""), /未着手・進行中の項目が 1 件/);
 });
 
 test("マージのゲート: 計画があるとき、検証・レビュー・未着手の項目の未達を止める", () => {
@@ -387,6 +438,7 @@ type PrTiming = { checkPollMs?: number; checkTimeoutMs?: number; noChecksGraceMs
 interface Harness {
   rt: Runtime;
   tools: Map<string, (params: object, signal?: AbortSignal) => Promise<ToolOut>>;
+  descriptions: Map<string, string>;
   handlers: Map<string, ((event: object) => Promise<unknown>)[]>;
   commands: Map<string, (args: string) => Promise<void>>;
   sent: { customType: string }[];
@@ -416,6 +468,7 @@ function harness(
 ): Harness {
   const handlers = new Map<string, ((event: object) => Promise<unknown>)[]>();
   const tools = new Map<string, (params: object, signal?: AbortSignal) => Promise<ToolOut>>();
+  const descriptions = new Map<string, string>();
   const commands = new Map<string, (args: string) => Promise<void>>();
   const sent: { customType: string }[] = [];
   const ghCalls: GhCall[] = [];
@@ -447,6 +500,7 @@ function harness(
       handlers.set(name, [...(handlers.get(name) ?? []), (e) => h(e, ctx)]),
     registerTool: (t: {
       name: string;
+      description: string;
       execute: (
         id: string,
         p: object,
@@ -454,7 +508,10 @@ function harness(
         u: undefined,
         c: object,
       ) => Promise<ToolOut>;
-    }) => tools.set(t.name, (p, s) => t.execute("id", p, s, undefined, ctx)),
+    }) => {
+      descriptions.set(t.name, t.description);
+      tools.set(t.name, (p, s) => t.execute("id", p, s, undefined, ctx));
+    },
     registerCommand: (name: string, def: { handler: (args: string, c: object) => Promise<void> }) =>
       commands.set(name, (args) => def.handler(args, ctx)),
     getActiveTools: () => active,
@@ -484,6 +541,7 @@ function harness(
   return {
     rt,
     tools,
+    descriptions,
     handlers,
     commands,
     sent,
@@ -517,6 +575,16 @@ async function branchOff(work: string, name = "feat/x") {
   await git(work, "commit", "-m", "feat: x を追加");
 }
 
+async function workFingerprint(work: string): Promise<string> {
+  return workingTreeFingerprint({
+    listFiles: async () =>
+      (await git(work, "ls-files", "--cached", "--others", "--exclude-standard", "-z"))
+        .split("\0")
+        .filter(Boolean),
+    read: fsReader(work),
+  });
+}
+
 const PR_URL = "https://github.com/o/r/pull/7";
 const createGh: GhHandler = (args) => {
   const a = args.join(" ");
@@ -545,12 +613,15 @@ test("harness_pr_create: 既定ブランチ上・未コミット・detached HEAD
   assert.equal(empty.isError, true);
   assert.match(textOf(empty), /差分のコミットがありません/);
 
-  // 未コミットの変更
-  writeFileSync(path.join(work, "dirty.txt"), "d\n");
+  // 未コミットの変更（ブランチのコミットで変更したファイルを dirty にした場合）
+  writeFileSync(path.join(work, "changed.txt"), "c1\n");
+  await git(work, "add", "-A");
+  await git(work, "commit", "-m", "feat: c");
+  writeFileSync(path.join(work, "changed.txt"), "c2\n");
   const dirty = await call(h, "harness_pr_create", { title: "t" });
   assert.equal(dirty.isError, true);
   assert.match(textOf(dirty), /コミットされていない変更/);
-  assert.match(textOf(dirty), /dirty\.txt/);
+  assert.match(textOf(dirty), /changed\.txt/);
   assert.match(textOf(dirty), /git add -p/);
 
   // detached HEAD
@@ -577,6 +648,179 @@ test("harness_pr_create: 既定ブランチ上・未コミット・detached HEAD
   );
 });
 
+test("harness_pr_create: 変更済みファイルの未コミットのリネーム（リネーム元が重なる）は拒否する", async () => {
+  const { work } = await makeRepo();
+  await branchOff(work);
+  // ブランチのコミットで changed.txt を変更し、未コミットで別名へ移動する
+  writeFileSync(path.join(work, "changed.txt"), "c1\n");
+  await git(work, "add", "-A");
+  await git(work, "commit", "-m", "feat: changed");
+  await git(work, "mv", "changed.txt", "renamed.txt");
+  const h = harness(work, { gh: createGh });
+  const r = await call(h, "harness_pr_create", { title: "t" });
+  assert.equal(r.isError, true);
+  assert.match(textOf(r), /コミットされていない変更/);
+  assert.match(textOf(r), /changed\.txt/);
+  assert.equal(
+    h.ghCalls.some((a) => a[0] === "pr"),
+    false,
+  );
+});
+
+test("harness_pr_create: ステージした変更と作業ツリーの差分が相殺されても、変更済みファイルなら拒否する", async () => {
+  const { work } = await makeRepo();
+  await branchOff(work);
+  // ブランチで変更した changed.txt を編集して stage し、作業ツリーだけ HEAD に戻す（MM 相当）
+  writeFileSync(path.join(work, "changed.txt"), "c1\n");
+  await git(work, "add", "-A");
+  await git(work, "commit", "-m", "feat: changed");
+  writeFileSync(path.join(work, "changed.txt"), "c2\n");
+  await git(work, "add", "changed.txt");
+  writeFileSync(path.join(work, "changed.txt"), "c1\n");
+  assert.match(await git(work, "status", "--porcelain"), /MM changed\.txt|M {2}changed\.txt|MM/);
+  const h = harness(work, { gh: createGh });
+  const r = await call(h, "harness_pr_create", { title: "t" });
+  assert.equal(r.isError, true);
+  assert.match(textOf(r), /コミットされていない変更/);
+  assert.equal(
+    h.ghCalls.some((a) => a[0] === "pr"),
+    false,
+  );
+});
+
+test("harness_pr_create: ブランチで変更していない未コミットの変更があっても PR を作り、結果に注意を付ける", async () => {
+  const { work } = await makeRepo();
+  await branchOff(work);
+  // ブランチのコミットで変更したのは feat-x.txt。a.txt（追跡済み）と memo.txt（未追跡）は無関係
+  writeFileSync(path.join(work, "a.txt"), "changed\n");
+  writeFileSync(path.join(work, "memo.txt"), "m\n");
+  const h = harness(work, { gh: createGh });
+  const r = await call(h, "harness_pr_create", { title: "x を追加" });
+  assert.notEqual(r.isError, true);
+  const text = textOf(r);
+  assert.match(text, /注意: 未コミットの変更が残っています（PR には含まれません）: /);
+  assert.match(text, /a\.txt/);
+  assert.match(text, /memo\.txt/);
+  assert.ok(h.ghCalls.some((a) => a[0] === "pr" && a[1] === "create"));
+});
+
+test("harness_pr_create: ブランチの変更に秘密ファイルがあれば、push も gh も呼ばずに拒否する", async () => {
+  const { work, bare } = await makeRepo();
+  await branchOff(work);
+  writeFileSync(path.join(work, ".env"), "API_KEY=secret-value\n");
+  await git(work, "add", ".env");
+  await git(work, "commit", "-m", "feat: env を追加");
+  const h = harness(work, { gh: createGh });
+  const r = await call(h, "harness_pr_create", { title: "t" });
+  assert.equal(r.isError, true);
+  assert.match(textOf(r), /秘密ファイルがブランチの変更に含まれています/);
+  assert.match(textOf(r), /\.env/);
+  assert.match(textOf(r), /deferred/);
+  assert.match(textOf(r), /rebase・amend など.*自分では実行できない/);
+  assert.deepEqual(h.ghCalls, []);
+  assert.ok(!(await git(bare, "branch", "--list", "feat/x")).includes("feat/x"));
+});
+
+test("harness_pr_create: コミット後に削除した秘密ファイルも、履歴に残っていれば拒否する", async () => {
+  const { work, bare } = await makeRepo();
+  await branchOff(work);
+  // .env をコミットしてから削除し、最終差分には現れない状態にする
+  writeFileSync(path.join(work, ".env"), "API_KEY=secret-value\n");
+  await git(work, "add", ".env");
+  await git(work, "commit", "-m", "feat: env を追加");
+  await git(work, "rm", ".env");
+  await git(work, "commit", "-m", "chore: env を削除");
+  assert.ok(
+    !(await git(work, "diff", "--name-only", "origin/main...HEAD")).split("\n").includes(".env"),
+  );
+  const h = harness(work, { gh: createGh });
+  const r = await call(h, "harness_pr_create", { title: "t" });
+  assert.equal(r.isError, true);
+  assert.match(textOf(r), /秘密ファイルがブランチの変更に含まれています/);
+  assert.match(textOf(r), /\.env/);
+  assert.deepEqual(h.ghCalls, []);
+  assert.ok(!(await git(bare, "branch", "--list", "feat/x")).includes("feat/x"));
+});
+
+test("harness_pr_create: 既定ブランチの秘密ファイルをマージで取り込んでも拒否しない", async () => {
+  const { work, bare } = await makeRepo();
+  // 既定ブランチで秘密ファイルを追跡し、更新してから作業ブランチを作る
+  writeFileSync(path.join(work, ".env"), "API_KEY=base-value\n");
+  await git(work, "add", ".env");
+  await git(work, "commit", "-m", "chore: env を追跡");
+  await git(work, "push", "origin", "main");
+  await branchOff(work);
+  // 既定ブランチ側で秘密ファイルを更新し、作業ブランチにマージで取り込む
+  await git(work, "switch", "main");
+  writeFileSync(path.join(work, ".env"), "API_KEY=updated-value\n");
+  await git(work, "commit", "-am", "chore: env を更新");
+  await git(work, "push", "origin", "main");
+  await git(work, "switch", "feat/x");
+  const fetched = await sh("git", ["fetch", bare, "main:refs/remotes/origin/main"], work);
+  assert.equal(fetched.code, 0, fetched.stderr);
+  await git(work, "merge", "--no-edit", "origin/main");
+  const h = harness(work, { gh: createGh });
+  const r = await call(h, "harness_pr_create", { title: "x を追加" });
+  assert.notEqual(r.isError, true, textOf(r));
+  assert.ok(h.ghCalls.some((a) => a[0] === "pr" && a[1] === "create"));
+});
+
+test("harness_pr_create: マージコミットで新しく足した秘密ファイルは拒否する", async () => {
+  const { work, bare } = await makeRepo();
+  await branchOff(work);
+  // 既定ブランチに別の変更を足してから、マージコミットに秘密ファイルを追加する
+  await git(work, "switch", "main");
+  writeFileSync(path.join(work, "base-only.txt"), "base\n");
+  await git(work, "add", "-A");
+  await git(work, "commit", "-m", "chore: base 側の変更");
+  await git(work, "push", "origin", "main");
+  await git(work, "switch", "feat/x");
+  const fetched = await sh("git", ["fetch", bare, "main:refs/remotes/origin/main"], work);
+  assert.equal(fetched.code, 0, fetched.stderr);
+  await git(work, "merge", "--no-commit", "--no-ff", "origin/main");
+  writeFileSync(path.join(work, ".env"), "API_KEY=secret-value\n");
+  await git(work, "add", ".env");
+  await git(work, "commit", "-m", "merge: main を取り込み、.env を追加");
+  const h = harness(work, { gh: createGh });
+  const r = await call(h, "harness_pr_create", { title: "t" });
+  assert.equal(r.isError, true);
+  assert.match(textOf(r), /秘密ファイルがブランチの変更に含まれています/);
+  assert.match(textOf(r), /\.env/);
+  assert.deepEqual(h.ghCalls, []);
+  assert.ok(!(await git(bare, "branch", "--list", "feat/x")).includes("feat/x"));
+});
+
+test("harness_pr_create: base との差分を取得できないときは、秘密ファイルを検査できないため安全側で拒否する", async () => {
+  const { work, bare } = await makeRepo();
+  await branchOff(work);
+  await git(work, "update-ref", "-d", "refs/remotes/origin/main");
+  await git(work, "branch", "-m", "main", "trunk-local");
+  const h = harness(work, { gh: createGh });
+  const r = await call(h, "harness_pr_create", { title: "t" });
+  assert.equal(r.isError, true);
+  assert.match(textOf(r), /秘密ファイルが含まれていないか確認できません/);
+  assert.deepEqual(h.ghCalls, []);
+  assert.ok(!(await git(bare, "branch", "--list", "feat/x")).includes("feat/x"));
+});
+
+test("harness_pr_create: base との差分を判定できないときは、安全側で未コミットの変更を拒否する", async () => {
+  const { work } = await makeRepo();
+  await branchOff(work);
+  // 既定ブランチの参照を消して、変更済みファイルの一覧を取れないようにする
+  await git(work, "update-ref", "-d", "refs/remotes/origin/main");
+  await git(work, "branch", "-m", "main", "trunk-local");
+  writeFileSync(path.join(work, "memo.txt"), "m\n");
+  const h = harness(work, { gh: createGh });
+  const r = await call(h, "harness_pr_create", { title: "x を追加" });
+  assert.equal(r.isError, true);
+  assert.match(textOf(r), /コミットされていない変更/);
+  assert.match(textOf(r), /memo\.txt/);
+  assert.equal(
+    h.ghCalls.some((a) => a[0] === "pr"),
+    false,
+  );
+});
+
 test("harness_pr_create: origin/HEAD が指す既定ブランチ（設定にない名前）上でも拒否する", async () => {
   const { work } = await makeRepo();
   await git(work, "switch", "-c", "trunk");
@@ -592,7 +836,7 @@ test("harness_pr_create: push（force なし・upstream 設定）して PR を�
   await branchOff(work);
   await git(work, "commit", "--allow-empty", "-m", "docs: 追従");
   const h = harness(work, { gh: createGh });
-  const plan = verified(done(confirmedPlan()));
+  const plan = verified(done(confirmedPlan()), await workFingerprint(work));
   h.setPlan(plan);
 
   const r = await call(h, "harness_pr_create", { title: "x を追加", summary: "x を足す" });
@@ -622,6 +866,31 @@ test("harness_pr_create: push（force なし・upstream 設定）して PR を�
     { number: 7, url: PR_URL, title: "x を追加", merged: false },
   ]);
   assert.equal(h.rt.plan?.prs.length, 1);
+});
+
+test("harness_pr_create: 検証結果は、作業ツリーの指紋が検証の記録と一致するときだけ本文に載せる", async () => {
+  const { work } = await makeRepo();
+  await branchOff(work);
+  const fp = await workFingerprint(work);
+
+  // 指紋が古い（検証のあとに変更があった）: 本文には載せず「未検証」にする
+  const stale = harness(work, { gh: createGh });
+  stale.setPlan(verified(done(confirmedPlan()), "古い指紋"));
+  const staleResult = await call(stale, "harness_pr_create", { title: "x を追加" });
+  assert.notEqual(staleResult.isError, true);
+  const staleCreate = stale.ghCalls.find((a) => a[0] === "pr" && a[1] === "create") as string[];
+  const staleBody = staleCreate[staleCreate.indexOf("--body") + 1] ?? "";
+  assert.ok(staleBody.includes("**未検証**"), staleBody);
+  assert.ok(!staleBody.includes("成功: `c`"), staleBody);
+
+  // 指紋が一致する: 本文に載せる
+  const fresh = harness(work, { gh: createGh });
+  fresh.setPlan(verified(done(confirmedPlan()), fp));
+  const freshResult = await call(fresh, "harness_pr_create", { title: "x を追加" });
+  assert.notEqual(freshResult.isError, true);
+  const freshCreate = fresh.ghCalls.find((a) => a[0] === "pr" && a[1] === "create") as string[];
+  const freshBody = freshCreate[freshCreate.indexOf("--body") + 1] ?? "";
+  assert.ok(freshBody.includes("成功: `c`"), freshBody);
 });
 
 test("harness_pr_create: 既にある PR は更新し、マーカーの外側（ユーザーの記述）を残す。計画が無ければ記録しない", async () => {
@@ -803,18 +1072,29 @@ test("ツール一覧の出し入れ: ask_user と harness_pr_merge は互いの
   assert.ok(h.active().includes("harness_pr_merge"));
   assert.ok(!h.active().includes("ask_user"));
 
-  // 計画が完了（ask_user を戻す）: merge は残る
+  // 計画が完了（ask_user を戻す）: session_tree で merge の依頼は戻る
   h.saved.push(done(plan));
   await emit(h, "session_tree", {});
   assert.ok(h.active().includes("ask_user"));
-  assert.ok(h.active().includes("harness_pr_merge"));
+  assert.ok(!h.active().includes("harness_pr_merge"));
   for (const keep of ["read", "bash", "edit", "write"]) assert.ok(h.active().includes(keep), keep);
 
-  // 計画が再び自律: ask_user だけ外れ、merge は残る
+  // 改めてマージを依頼すると、ask_user を残したまま merge を足す
+  await say(h, "マージして");
+  assert.ok(h.active().includes("ask_user"));
+  assert.ok(h.active().includes("harness_pr_merge"));
+
+  // 計画が再び自律: session_tree で merge の依頼は戻り、ask_user だけ外れる
   h.saved.push(plan);
   await emit(h, "session_tree", {});
   assert.ok(!h.active().includes("ask_user"));
+  assert.ok(!h.active().includes("harness_pr_merge"));
+
+  // 改めてマージを依頼しても、ask_user は戻らない
+  await say(h, "マージして");
+  assert.ok(!h.active().includes("ask_user"));
   assert.ok(h.active().includes("harness_pr_merge"));
+
   // 依頼が消えれば merge だけ外れる
   await say(h, "続けて");
   assert.ok(!h.active().includes("harness_pr_merge"));
@@ -988,6 +1268,25 @@ test("harness_pr_merge: 実行時にも依頼を確かめる（依頼が無け�
   assert.equal(merged(h).length, 0);
 });
 
+test("harness_pr_merge: detached HEAD で number を省略すると、gh を呼ばずに止める", async () => {
+  const { work } = await makeRepo();
+  await branchOff(work);
+  await git(work, "checkout", "--detach");
+  const h = harness(work, { gh: mergeGh() });
+  await emit(h, "session_start", { reason: "startup" });
+  await say(h, "マージして");
+  const r = await call(h, "harness_pr_merge", {});
+  assert.equal(r.isError, true);
+  assert.match(textOf(r), /detached HEAD/);
+  assert.match(textOf(r), /number/);
+  assert.equal(
+    h.ghCalls.some((a) => a[0] === "pr" && a[1] === "list"),
+    false,
+  );
+  assert.deepEqual(h.ghCalls, []);
+  assert.equal(h.confirms.length, 0);
+});
+
 test("harness_pr_merge: 確認ダイアログで拒否すればマージしない", async () => {
   const { h } = await mergeSetup({ confirm: false });
   const r = await call(h, "harness_pr_merge", {});
@@ -1030,13 +1329,30 @@ test("harness_pr_merge: 拒否したら、同じ実行の中ではダイアロ�
   assert.equal(merged(h).length, 0);
 });
 
-test("harness_pr_merge: ゲートで止めたときの結果に、計画のマージの項目を deferred にする案内を書く", async () => {
+test("harness_pr_merge: ゲートで止めたときの結果に、計画のマージの項目を deferred にする案内を書く（CI 失敗だけなら /plan clear を案内しない）", async () => {
   const { h } = await mergeSetup({ gh: mergeGh({ checks: '[{"name":"q","bucket":"fail"}]' }) });
   const r = await call(h, "harness_pr_merge", {});
   assert.equal(r.isError, true);
   assert.match(textOf(r), /plan_update の deferred\(理由: 上の止めた理由\)/);
+  assert.doesNotMatch(textOf(r), /\/plan clear/);
+  assert.doesNotMatch(textOf(r), /GitHub で直接マージ/);
   // ゲートで止めたのは拒否ではないので、記録しない
   assert.equal(h.rt.mergeDeclined, false);
+});
+
+test("harness_pr_merge: CI 失敗に加えて計画由来の blocker があるときは、/plan clear の案内を付ける", async () => {
+  const { h } = await mergeSetup({
+    plan: confirmedPlan(),
+    gh: mergeGh({ checks: '[{"name":"q","bucket":"fail"}]' }),
+  });
+  const r = await call(h, "harness_pr_merge", {});
+  assert.equal(r.isError, true);
+  assert.match(textOf(r), /CI のチェックが失敗/);
+  assert.match(textOf(r), /検証が未実行/);
+  assert.match(
+    textOf(r),
+    /計画の検証が失敗している・独立レビューが未承認のときは、ユーザーが \/plan clear してから改めて依頼するか、GitHub で直接マージします/,
+  );
 });
 
 test("harness_pr_merge: 許可すれば `gh pr merge <番号> --merge` を、--delete-branch なしで呼ぶ。ダイアログに PR の情報と注意を出す", async () => {
@@ -1073,7 +1389,15 @@ test("harness_pr_merge: 計画が確定済みで PR のブランチが今のブ�
   const { h } = await mergeSetup({
     plan: (fp) => ({
       ...verified(done(confirmedPlan()), fp),
-      prs: [{ number: 7, url: PR_URL, title: "旧題", merged: false, warning: "未保護" }],
+      prs: [
+        { number: 7, url: PR_URL, title: "旧題", merged: false, warning: "未保護" },
+        {
+          number: 7,
+          url: "https://github.com/other/repo/pull/7",
+          title: "別リポジトリ",
+          merged: false,
+        },
+      ],
     }),
   });
   const r = await call(h, "harness_pr_merge", { number: 7 });
@@ -1082,6 +1406,12 @@ test("harness_pr_merge: 計画が確定済みで PR のブランチが今のブ�
   assert.doesNotMatch(h.confirms[0]?.message ?? "", /注意/);
   assert.deepEqual(h.saved.at(-1)?.prs, [
     { number: 7, url: PR_URL, title: "x を追加", merged: true, warning: "未保護" },
+    {
+      number: 7,
+      url: "https://github.com/other/repo/pull/7",
+      title: "別リポジトリ",
+      merged: false,
+    },
   ]);
 });
 
@@ -1092,6 +1422,8 @@ test("harness_pr_merge: 計画があって検証・項目が未達なら止め�
   assert.match(textOf(r), /マージしません/);
   assert.match(textOf(r), /検証が未実行/);
   assert.match(textOf(r), /未着手・進行中の項目が 1 件/);
+  assert.match(textOf(r), /\/plan clear/);
+  assert.match(textOf(r), /GitHub で直接マージ/);
   assert.equal(h.confirms.length, 0);
   assert.equal(merged(h).length, 0);
 

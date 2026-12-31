@@ -17,7 +17,7 @@
 - 危ない操作：確認ダイアログを出さずに止める。必要ならユーザーが `!` で実行する（[005](../decisions/005-dangerous-ops-silent-block.md)）
 - 計画の確定ダイアログは残す（[006](../decisions/006-plan-confirm-dialog.md)）
 - ブランチ保護は作らない。未保護なら知らせるだけ（[007](../decisions/007-no-auto-branch-protection.md)）
-- Mac 向けの設定：作業ルートは `dev-roots`（`~/Dev/kaishi`・`~/Dev/seino914`・`~/Dev/hobby`・`~/Dev/humanoid`）、保護するグローバル環境は `~/Dev/seino914/dotfiles`、パッケージマネージャは `brew` と `darwin-rebuild` を含める
+- Mac 向けの設定：作業ルートは `harness.json` の `workRoots`・`tempRoots`（`workRoots` は `~/Dev/kaishi`・`~/Dev/seino914`・`~/Dev/hobby`・`~/Dev/humanoid`、`tempRoots` は `$TMPDIR` など）、保護するグローバル環境は `~/Dev/seino914/dotfiles`、パッケージマネージャは `brew` と `darwin-rebuild` を含める
 
 ## フェーズ
 

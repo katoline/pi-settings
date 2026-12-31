@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 import { formatSubagentDetail, subagentCosts } from "../agent/extensions/harness/usage/children.ts";
 import {
@@ -10,6 +13,7 @@ import {
   parseCodexUsage,
   parseOpenCodeGoUsage,
   sumProviderCost,
+  sumSubagentUsageCost,
 } from "../agent/extensions/harness/usage/parse.ts";
 import { registerUsage } from "../agent/extensions/harness/usage/register.ts";
 import { runtime } from "./harness-helpers.ts";
@@ -56,6 +60,20 @@ test("formatUsd は小数 2 桁に丸める", () => {
   assert.equal(formatUsd(0.426), "$0.43");
   assert.equal(formatUsd(12.3), "$12.30");
   assert.equal(formatUsd(Number.NaN), "$0.00");
+});
+
+test("sumSubagentUsageCost は、kind が subagent の usage エントリだけを対象のプロバイダーで合計する", () => {
+  assert.equal(sumSubagentUsageCost([]), 0);
+  const entries = [
+    { type: "usage", kind: "subagent", provider: "anthropic", usage: { cost: { total: 0.25 } } },
+    // キャッシュウォームの usage エントリは、サブエージェントの分ではない
+    { type: "usage", kind: "cache_warm", provider: "anthropic", usage: { cost: { total: 0.5 } } },
+    { type: "usage", kind: "subagent", provider: "opencode-go", usage: { cost: { total: 3 } } },
+    { type: "usage", kind: "subagent", provider: "anthropic", usage: { cost: { total: 0.05 } } },
+    msg("anthropic", 9),
+    null,
+  ];
+  assert.ok(Math.abs(sumSubagentUsageCost(entries) - 0.3) < 1e-9);
 });
 
 test("Anthropic の表示文言", () => {
@@ -237,20 +255,30 @@ function setupUsage() {
   return { handlers, commands, fetched };
 }
 
-// 親の Anthropic $0.10、子は anthropic $0.25・opencode-go $0.50
+// 親の Anthropic $0.10（メッセージ）と子の Anthropic $0.25（pi.appendUsage の usage エントリ）、
+// 子は anthropic $0.25・opencode-go $0.50（details）
+const usageEntry = (provider: string, total: number) => ({
+  type: "usage",
+  kind: "subagent",
+  provider,
+  model: "m",
+  usage: { cost: { total } },
+});
+const parentEntries = [msg("anthropic", 0.1), msg("opencode-go", 3)];
+const childResults = [child("anthropic/haiku", 0.25), child("opencode-go/flash", 0.5)];
 const usageEntries = [
-  msg("anthropic", 0.1),
-  msg("opencode-go", 3),
-  toolResult("subagent", [child("anthropic/haiku", 0.25), child("opencode-go/flash", 0.5)]),
+  ...parentEntries,
+  toolResult("subagent", childResults),
+  usageEntry("anthropic", 0.25),
 ];
 
-function usageCtx(provider: string | undefined) {
+function usageCtx(provider: string | undefined, entries: unknown[] = usageEntries) {
   const statuses: Array<string | undefined> = [];
   const notices: string[] = [];
   const ctx = {
     hasUI: true,
     model: provider ? { provider, id: "m" } : undefined,
-    sessionManager: { getEntries: () => usageEntries },
+    sessionManager: { getEntries: () => entries },
     ui: {
       setStatus: (_key: string, text: string | undefined) => statuses.push(text),
       notify: (m: string) => notices.push(m),
@@ -261,7 +289,7 @@ function usageCtx(provider: string | undefined) {
 
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 
-test("registerUsage: フッターの Anthropic の額に、プロバイダーが anthropic の子の費用を足す。今のモデルで出し分ける", async () => {
+test("registerUsage: フッターの Anthropic の額は usage エントリから数え、今のモデルに関係なく出す", async () => {
   const { handlers, fetched } = setupUsage();
   const anthropic = usageCtx("anthropic");
   try {
@@ -271,16 +299,155 @@ test("registerUsage: フッターの Anthropic の額に、プロバイダーが
     assert.deepEqual(fetched.sort(), ["codex", "go"]);
     assert.equal(anthropic.statuses.at(-1), "Codex ! │ OpenCode ! │ Anthropic $0.35");
 
+    // メインが Anthropic でなくても、Anthropic の子を使っていれば額を出す
     const codex = usageCtx("openai-codex");
     handlers.get("model_select")?.({}, codex.ctx);
-    assert.equal(codex.statuses.at(-1), "Codex ! │ OpenCode !");
+    assert.equal(codex.statuses.at(-1), "Codex ! │ OpenCode ! │ Anthropic $0.35");
 
     const none = usageCtx(undefined);
     handlers.get("turn_end")?.({}, none.ctx);
-    assert.equal(none.statuses.at(-1), "Codex ! │ OpenCode !");
+    assert.equal(none.statuses.at(-1), "Codex ! │ OpenCode ! │ Anthropic $0.35");
   } finally {
     // setInterval を止める
     handlers.get("session_shutdown")?.({}, anthropic.ctx);
+  }
+});
+
+test("registerUsage: 子の費用が details にだけある（usage エントリが無い）セッションでは、Anthropic の額に入れない", async () => {
+  const { handlers } = setupUsage();
+  // 過去のセッション（ハーネスが appendUsage を呼ぶ前）は、子の費用が details にしかない。
+  // details からも足すと、usage エントリと二重になるので、Anthropic の額は親のメッセージだけを数える
+  const s = usageCtx("anthropic", [...parentEntries, toolResult("subagent", childResults)]);
+  try {
+    handlers.get("session_start")?.({ reason: "startup" }, s.ctx);
+    await tick();
+    handlers.get("turn_end")?.({}, s.ctx);
+    assert.equal(s.statuses.at(-1), "Codex ! │ OpenCode ! │ Anthropic $0.10");
+  } finally {
+    handlers.get("session_shutdown")?.({}, s.ctx);
+  }
+});
+
+test("registerUsage: 2 回目の session_start のあとは、タイマーが新しい ctx で refresh・render する", async () => {
+  const originalSetInterval = globalThis.setInterval;
+  const originalDateNow = Date.now;
+  let timerCallback: (() => void) | undefined;
+  globalThis.setInterval = ((fn: () => void) => {
+    timerCallback = fn;
+    return 0 as unknown as ReturnType<typeof setInterval>;
+  }) as typeof setInterval;
+  const { handlers } = setupUsage();
+  const first = usageCtx("anthropic", [msg("anthropic", 5)]);
+  const second = usageCtx("anthropic", [msg("opencode-go", 1)]);
+  try {
+    handlers.get("session_start")?.({ reason: "startup" }, first.ctx);
+    await tick();
+    await tick();
+    handlers.get("session_start")?.({ reason: "clear" }, second.ctx);
+    await tick();
+    await tick();
+    await tick();
+    assert.ok(timerCallback, "setInterval が張られるはず");
+    first.statuses.length = 0;
+    second.statuses.length = 0;
+    // 前回の取得から間隔を過ぎた時刻にして、タイマーのコールバックを呼ぶ
+    Date.now = () => originalDateNow() + 120_000;
+    timerCallback();
+    await tick();
+    await tick();
+    // 古い ctx ではなく、今の ctx で描画される。古いセッションの Anthropic の額は出ない
+    assert.deepEqual(first.statuses, []);
+    assert.ok(second.statuses.length > 0);
+    assert.ok(second.statuses.every((status) => status === "Codex ! │ OpenCode !"));
+  } finally {
+    Date.now = originalDateNow;
+    globalThis.setInterval = originalSetInterval;
+    handlers.get("session_shutdown")?.({}, second.ctx);
+  }
+});
+
+test("registerUsage: セッションに Anthropic の使用が無ければ、フッターに Anthropic の行を出さない", async () => {
+  const { handlers } = setupUsage();
+  const go = usageCtx("opencode-go", [
+    msg("opencode-go", 3),
+    toolResult("subagent", [child("opencode-go/flash", 0.5)]),
+  ]);
+  try {
+    handlers.get("session_start")?.({ reason: "startup" }, go.ctx);
+    await tick();
+    handlers.get("turn_end")?.({}, go.ctx);
+    assert.equal(go.statuses.at(-1), "Codex ! │ OpenCode !");
+  } finally {
+    handlers.get("session_shutdown")?.({}, go.ctx);
+  }
+});
+
+test("registerUsage: /usage の過去のセッション（usage エントリが無い）は、子の分を「うちサブエージェント」に出さない", async () => {
+  const { commands } = setupUsage();
+  // appendUsage の記録が無く、子の費用が details にだけあるセッション。全体の額は親のメッセージだけ
+  const { ctx, notices } = usageCtx("openai-codex", [
+    ...parentEntries,
+    toolResult("subagent", childResults),
+  ]);
+  await commands.get("usage")?.("", ctx);
+  const lines = notices[0]?.split("\n") ?? [];
+  assert.ok(lines[3]?.startsWith("Anthropic API: このセッション $0.10"), String(lines[3]));
+  assert.ok(!lines[3]?.includes("うちサブエージェント"), String(lines[3]));
+  // サブエージェントの行は、details から出る
+  assert.ok(lines[4]?.startsWith("サブエージェント: $0.75（2 件"), String(lines[4]));
+});
+
+test("registerUsage: Go の認証は rt.agentDir の auth.json を読む", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "harness-usage-"));
+  writeFileSync(
+    join(dir, "auth.json"),
+    JSON.stringify({ "opencode-go": { key: "from-agent-dir" } }),
+  );
+  const handlers = new Map<string, UsageHandler>();
+  const commands = new Map<string, (args: string, ctx: unknown) => Promise<void>>();
+  const pi = {
+    on: (name: string, fn: UsageHandler) => handlers.set(name, fn),
+    registerCommand: (
+      name: string,
+      cmd: { handler: (args: string, ctx: unknown) => Promise<void> },
+    ) => commands.set(name, cmd.handler),
+  };
+  registerUsage(pi as never, runtime({ agentDir: dir }), {
+    loadCodex: async () => ({ kind: "ready", data: [] }),
+  });
+  const { ctx, notices } = usageCtx("opencode-go");
+  (ctx as { modelRegistry?: unknown }).modelRegistry = {
+    getProviderAuth: async () => undefined,
+  };
+  const prevKey = process.env.OPENCODE_API_KEY;
+  delete process.env.OPENCODE_API_KEY;
+  const prevFetch = globalThis.fetch;
+  let authorization: string | undefined;
+  globalThis.fetch = (async (_input: unknown, init?: RequestInit) => {
+    const headers = init?.headers as Record<string, string> | undefined;
+    authorization = headers?.Authorization;
+    return new Response(
+      JSON.stringify({
+        usage: {
+          rolling: { status: "ok", percent: 42, resetsAt: "2026-11-19T22:52:17.000Z" },
+          weekly: { status: "ok", percent: 17, resetsAt: "2026-11-23T00:00:00.000Z" },
+          monthly: { status: "ok", percent: 5, resetsAt: "2026-11-20T05:32:10.000Z" },
+        },
+      }),
+      { status: 200 },
+    );
+  }) as typeof fetch;
+  try {
+    await commands.get("usage")?.("", ctx);
+    assert.equal(authorization, "Bearer from-agent-dir");
+    assert.ok(notices[0]?.includes("OpenCode: 5h 42% used"), notices[0]);
+    assert.ok(notices[0]?.includes("7d 17% used"), notices[0]);
+    assert.ok(notices[0]?.includes("30d 5% used"), notices[0]);
+  } finally {
+    globalThis.fetch = prevFetch;
+    if (prevKey === undefined) delete process.env.OPENCODE_API_KEY;
+    else process.env.OPENCODE_API_KEY = prevKey;
+    rmSync(dir, { recursive: true, force: true });
   }
 });
 

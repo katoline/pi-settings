@@ -21,7 +21,7 @@
 - [x] 差し戻し：検証の失敗・レビューの却下が累計 3 回に達した項目は自動で「未完了」にして他を進める（中断・判定なしは数えない）
 - [x] 自律ループ：`agent_before_settle` で、未完了の項目がある間は継続させる。止まる条件は完了・Esc・エラーでの終了・キルスイッチ（`~/.pi/agent/harness-off`）・継続 200 回・240 分・進捗なし 3 回
 - [x] 計画の状態をセッションに保存（`appendEntry`）し、依頼の開始時にメッセージとして渡す（システムプロンプトには載せない。プロンプトキャッシュを崩さないため。`before_agent_start` の戻り値の `message`、`display: false`）
-- [x] `harness_verify`：検証コマンドを `.harness/verify.json` → `package.json` の `check` → `lint`・`typecheck`・`test`・`build` の順に探して実行する。無ければ「未検証」。`verify.json` が無く、追跡済みの `flake.nix` と `nix` があれば `nix develop -c` で実行する
+- [x] `harness_verify`：検証コマンドを `.harness/verify.json` → `package.json` の `check` → `lint`・`typecheck`・`type-check`・`test`・`build` の順に探して実行する。無ければ「未検証」。`verify.json` が無く、追跡済みの `flake.nix` と `nix` があれば `nix develop -c` で実行する
 - [x] `harness_review`：サブエージェントの reviewer に差分と要件だけを渡す。最終行の `<approved/>` / `<disapproved/>` で判定し、無ければ承認としない
 - [x] 完了報告（`plan_report`）を状態から自動で組み立てる：要件ごとの結果・検証・レビュー・PR・自分で判断したこと・ユーザーへの依頼
 - [x] 指示（main.md）から、`pi --print` を使う独立レビューの手順を外し、`harness_review` に置き換える

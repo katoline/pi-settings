@@ -34,8 +34,8 @@
 
 **削除・プロセス（`H/guards/fs.ts`・`paths.ts`）**
 
-- 削除（`rm`・`find -delete`・`rsync --delete` など）は作業ルート（ルート自身は除く）と一時領域の内側だけ。変数で組み立てたパス・`cd` と同じコマンド列・`xargs` 経由は拒否
-- `pkill` / `killall` / `fuser -k` は拒否。`kill` は PID（2 以上）と `$(lsof -ti :ポート)` だけ
+- 削除（`rm`・`find -delete`・`rsync --delete` など）は作業ルート（ルート自身は除く）と一時領域の内側だけ。変数で組み立てたパス・`xargs` 経由は拒否し、`cd`・`pushd`・`popd` で移動した後の cwd で判定する
+- `pkill` / `killall` / `fuser -k` は拒否。`kill` は PID（2 以上）と `$(lsof -ti :ポート -sTCP:LISTEN)` だけ
 
 **インストール（`H/guards/install.ts`）**
 
@@ -84,7 +84,7 @@
 
 ## 7. モデル選択（`H/models/`、`agent/settings.json`）
 
-- 起動時と `/models` で、OpenCode Go・Anthropic API（Opus 5.5・Sonnet 5.5・Fable 5.2・Haiku 5.5）・Codex から選ぶ
+- 起動時と `/models` で、OpenCode Go・Anthropic API（Opus 5.6・Sonnet 5.6・Fable 5.2・Haiku 5.5）・Codex から選ぶ
 - `enabledModels` で使えるモデルを絞る
 
 ## 8. 利用状況（`H/usage/`）

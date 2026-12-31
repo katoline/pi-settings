@@ -14,6 +14,7 @@ import {
   parseCodexUsage,
   parseOpenCodeGoUsage,
   sumProviderCost,
+  sumSubagentUsageCost,
   type UsageWindow,
 } from "./parse.ts";
 
@@ -128,7 +129,11 @@ function httpMessage(status: number | "timeout" | "failed"): string {
 /** Codex・Go の利用状況の取得。テストでは外部 API を呼ばないよう差し替える */
 export interface UsageLoaders {
   loadCodex: (ctx: ExtensionContext, signal: AbortSignal) => Promise<ProviderState<UsageWindow[]>>;
-  loadGo: (ctx: ExtensionContext, signal: AbortSignal) => Promise<ProviderState<UsageWindow[]>>;
+  loadGo: (
+    ctx: ExtensionContext,
+    signal: AbortSignal,
+    agentDir: string,
+  ) => Promise<ProviderState<UsageWindow[]>>;
 }
 
 async function loadCodex(
@@ -169,11 +174,12 @@ async function loadCodex(
 async function loadGo(
   ctx: ExtensionContext,
   signal: AbortSignal,
+  agentDir: string,
 ): Promise<ProviderState<UsageWindow[]>> {
   let key = await providerApiKey(ctx, "opencode-go");
   if (!key) key = plainSecret(process.env.OPENCODE_API_KEY);
   if (!key) {
-    const stored = await readJson(join(homedir(), ".pi", "agent", "auth.json"));
+    const stored = await readJson(join(agentDir, "auth.json"));
     const entry = isRecord(stored) ? stored["opencode-go"] : undefined;
     key = isRecord(entry) ? plainSecret(entry.key) : undefined;
   }
@@ -222,6 +228,7 @@ function formatWindowDetail(window: UsageWindow, now: number): string {
 function formatDetails(
   state: UsageState,
   anthropicCost: number,
+  subagentAnthropicCost: number,
   children: SubagentCosts,
   now = Date.now(),
 ): string {
@@ -236,7 +243,9 @@ function formatDetails(
   };
   add("Codex", state.codex);
   add("OpenCode", state.go);
-  lines.push(formatAnthropicDetail(anthropicCost, children.byProvider.anthropic?.cost ?? 0));
+  // 「うちサブエージェント」は usage エントリの額にする（全体の額の内数。details から数えると、
+  // appendUsage の記録が無い過去のセッションで、全体の額を超えることがある）
+  lines.push(formatAnthropicDetail(anthropicCost, subagentAnthropicCost));
   lines.push(formatSubagentDetail(children));
   return lines.join("\n");
 }
@@ -254,12 +263,13 @@ export function registerUsage(
   if (rt.isSubagent) return;
   const load: UsageLoaders = { loadCodex, loadGo, ...loaders };
   let alive = false;
+  let currentCtx: ExtensionContext | undefined;
   let state: UsageState = { ...INITIAL_STATE };
   let timer: ReturnType<typeof setInterval> | undefined;
   const lastFetch: Record<ProviderName, number> = { codex: 0, go: 0 };
   const inflight = new Map<ProviderName, { controller: AbortController; promise: Promise<void> }>();
 
-  // サブエージェント（subagent・harness_review の子）の費用。全エントリから数える（捨てた分岐の分も課金済み）
+  // サブエージェント（subagent・harness_review の子）の費用の内訳。全エントリから数える（捨てた分岐の分も課金済み）
   const childCosts = (ctx: ExtensionContext): SubagentCosts => {
     try {
       return subagentCosts(ctx.sessionManager.getEntries());
@@ -268,23 +278,33 @@ export function registerUsage(
     }
   };
 
-  // このセッションで Anthropic に使った額（USD）。取得できなければ 0。親のメッセージに、プロバイダーが anthropic の子の費用を足す。
-  // /tree で戻っても捨てた分岐の分は課金済みなので、今の分岐（getBranch）ではなく全エントリを合計する（pi 本体のフッターと同じ）
-  const anthropicCost = (ctx: ExtensionContext, children: SubagentCosts): number => {
-    let own = 0;
+  // このセッションで Anthropic に使った額のうち、ハーネスが pi.appendUsage() で記録した
+  // サブエージェントの分。`/usage` の Anthropic の行の「うちサブエージェント」に使う（全体の額の内数）
+  const subagentAnthropicCost = (ctx: ExtensionContext): number => {
     try {
-      own = sumProviderCost(ctx.sessionManager.getEntries());
+      return sumSubagentUsageCost(ctx.sessionManager.getEntries());
     } catch {
-      own = 0;
+      return 0;
     }
-    return own + (children.byProvider.anthropic?.cost ?? 0);
+  };
+
+  // このセッションで Anthropic に使った額（USD）。取得できなければ 0。
+  // サブエージェントの費用は pi の usage エントリ（ハーネスの pi.appendUsage()）に入るので、ここでは足さない。
+  // /tree で戻っても捨てた分岐の分は課金済みなので、今の分岐（getBranch）ではなく全エントリを合計する（pi 本体のフッターと同じ）
+  // メインのモデルが Anthropic でないセッション（例：Anthropic の子だけを使った）でも額が出るよう、今のモデルでは判定しない
+  const anthropicCost = (ctx: ExtensionContext): number => {
+    try {
+      return sumProviderCost(ctx.sessionManager.getEntries());
+    } catch {
+      return 0;
+    }
   };
 
   const render = (ctx: ExtensionContext): void => {
     if (!alive || ctx.hasUI === false) return;
-    const cost =
-      ctx.model?.provider === "anthropic" ? anthropicCost(ctx, childCosts(ctx)) : undefined;
-    ctx.ui.setStatus(STATUS_KEY, formatStatus(state, cost));
+    const cost = anthropicCost(ctx);
+    // このセッションで Anthropic の使用が無いときは、$0.00 の行を出さない
+    ctx.ui.setStatus(STATUS_KEY, formatStatus(state, cost > 0 ? cost : undefined));
   };
 
   const refresh = async (ctx: ExtensionContext, force: boolean): Promise<void> => {
@@ -318,7 +338,7 @@ export function registerUsage(
     };
 
     schedule("codex", FAST_REFRESH_MS, load.loadCodex);
-    schedule("go", FAST_REFRESH_MS, load.loadGo);
+    schedule("go", FAST_REFRESH_MS, (ctx, signal) => load.loadGo(ctx, signal, rt.agentDir));
     await Promise.all(jobs);
   };
 
@@ -332,14 +352,17 @@ export function registerUsage(
   };
 
   pi.on("session_start", (_event, ctx) => {
+    currentCtx = ctx;
+    // 前のセッションのタイマーと取得を止めてから、新しいセッションの状態で作り直す
+    stop();
     alive = true;
     state = { ...INITIAL_STATE };
     lastFetch.codex = 0;
     lastFetch.go = 0;
     render(ctx);
     refresh(ctx, true).catch(() => {});
-    timer ??= setInterval(() => {
-      refresh(ctx, false).catch(() => {});
+    timer = setInterval(() => {
+      if (currentCtx) refresh(currentCtx, false).catch(() => {});
     }, FAST_REFRESH_MS);
   });
 
@@ -359,6 +382,7 @@ export function registerUsage(
 
   pi.on("session_shutdown", (_event, ctx) => {
     alive = false;
+    currentCtx = undefined;
     stop();
     ctx.ui.setStatus(STATUS_KEY, undefined);
   });
@@ -373,7 +397,10 @@ export function registerUsage(
         await Promise.all([...inflight.values()].map((entry) => entry.promise));
       }
       const children = childCosts(ctx);
-      ctx.ui.notify(formatDetails(state, anthropicCost(ctx, children), children), "info");
+      ctx.ui.notify(
+        formatDetails(state, anthropicCost(ctx), subagentAnthropicCost(ctx), children),
+        "info",
+      );
     },
   });
 }

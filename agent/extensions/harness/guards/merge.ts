@@ -1,6 +1,9 @@
-/** ユーザーの入力がマージを依頼しているか（「マージ」「merge」を含むか） */
+/**
+ * ユーザーの入力がマージを依頼しているか。
+ * 日本語は「マージ」の直後が「ン」でないもの（「マージン」は除く）、英語は単語境界の `merge`
+ */
 export function mentionsMerge(text: string): boolean {
-  return /マージ|merge/i.test(text);
+  return /マージ(?!ン)|\bmerge\b/i.test(text);
 }
 
 /**

@@ -15,6 +15,8 @@ TypeScript プロジェクトの開発環境を Nix の devShell と direnv で�
 
 `/skill:nix-setup` か「開発環境を作って」などの依頼で使う。プロジェクトを `git init` 済みにして、次を実行する。
 
+`git init` 直後は既定ブランチ上にいるので、ファイルを書き始める前に `git switch -c <ブランチ名>` で作業ブランチを作る。最初のコミットを既定ブランチに置きたい場合は、ユーザーに `!` で実行してもらう。
+
 ```sh
 node <スキルのディレクトリ>/scripts/setup.mjs <プロジェクトのディレクトリ> [--dry-run] [--reviewer <GitHubのログイン>]
 ```
@@ -27,9 +29,9 @@ node <スキルのディレクトリ>/scripts/setup.mjs <プロジェクトの�
 
 ## 生成するもの
 
-- `flake.nix`（devShell。nodejs と、pnpm なら pnpm）・`.envrc`（`use flake`）
+- `flake.nix`（devShell。nodejs と、pnpm なら pnpm。systems は `aarch64-darwin`・`x86_64-linux`（CI 用）・`aarch64-linux`（Ubuntu ARM 向け））・`.envrc`（`use flake`）
 - `.gitignore`（`.direnv/`・`node_modules/` が無ければ追記。先頭・末尾の `/` の違いは同じものとみなす）
-- `biome.json`・`package.json`（`lint`・`format` のうち無いキーだけ）
+- `biome.json`・`package.json`（`lint`・`format` のうち無いキーだけ。追記するときは既存のインデント（タブ・4 スペース等）を保つ。検出できなければ 2 スペース）
 - `.github/workflows/ci.yml`（Nix をインストールし、`nix develop -c` で install と lint を実行。push 先は既定ブランチ。決め方は「判定のルール」）
 - `.github/dependabot.yml`（github-actions と npm を毎週月曜 9:00 JST に、それぞれ 1 本の PR にまとめる。Renovate を使っていれば作らない）
 - `.github/workflows/delete-merged-branch.yml`（マージ済みブランチの自動削除）
@@ -38,13 +40,17 @@ node <スキルのディレクトリ>/scripts/setup.mjs <プロジェクトの�
 ## 判定のルール
 
 - パッケージマネージャ：`pnpm-lock.yaml` なら pnpm、`package-lock.json` なら npm、どちらも無ければ pnpm。`yarn.lock`・`bun.lock` があれば変えず、CI と lint は作らない（注意を表示する）
-- ESLint・Prettier の設定か依存があれば、`biome.json` と lint スクリプトは作らない（Biome への移行は提案に留める）
+- ESLint・Prettier の設定か依存（`package.json` の `eslintConfig`・`prettier` キーを含む）があれば、`biome.json` と lint スクリプトは作らない（Biome への移行は提案に留める。注意に該当する設定・依存・キーを出す）
 - `.github/workflows/` に他のワークフロー（`ci.yml`・`delete-merged-branch.yml`・`dependabot-review-request.yml` 以外）があれば、既存の CI とみなして `ci.yml` は作らない
 - 処理後の `package.json` に `lint` スクリプトが無ければ（ESLint・Prettier があって足さなかった等）、`ci.yml` の lint の行をコメントにして注意を出す（初回から `Missing script: lint` で落ちないように）。`--dry-run` でも同じ判定を表示する
-- CI の push 先ブランチ：`origin/HEAD` → ローカルの `main` → `master` → `git config init.defaultBranch` → `main` の順に決める。今のブランチ（作業ブランチのことがある）は使わない。選んだブランチと決め方は常に表示し、`origin/HEAD` 以外で決めたときは「違えば `ci.yml` の `branches` を直す」注意を出す
+- CI の push 先ブランチ：`origin/HEAD` → ローカルの `main` → `master` → `git config init.defaultBranch` → `main` の順に決める。今のブランチ（作業ブランチのことがある）は使わない。`ci.yml` を新しく作るときに、選んだブランチと決め方を表示し、`origin/HEAD` 以外で決めたときは「違えば `ci.yml` の `branches` を直す」注意を出す
 - Renovate の設定（`renovate.json`・`renovate.json5`・`.renovaterc`・`.renovaterc.json`・`.renovaterc.json5`・`.github/` か `.gitlab/` の `renovate.json`・`renovate.json5`、または `package.json` の `renovate` キー）があれば、`dependabot.yml` とレビュー依頼のワークフローは作らずスキップと注意を出す（PR の重複を避ける）
 - git の判定は `git rev-parse --show-toplevel` で行う。リポジトリでなければ失敗（先に `git init`）。リポジトリのサブディレクトリを指定したら、`.github/` はルートに置くものなので失敗し、ルートのパスを示す（入れ子のリポジトリを作らせないため、`git init` はさせない。モノレポの一部に入れるのは手で行う）。比較はシンボリックリンクを解決してから行う
 - `package.json` が JSON として不正（またはオブジェクトでない）なら、何かを書く前に失敗する（引数の誤りではないので使い方は出さない）
+
+## 次にやることの案内
+
+スクリプトは最後に「次にやること」を表示する。pnpm・npm では実際のコマンドを出す。yarn・bun では Biome を入れずパッケージマネージャを変えないので、Biome の導入を案内せず、既存のパッケージマネージャで lint（無ければ既存の検証コマンド）を確かめる案内を出す。pnpm・npm でも既存の linter（ESLint・Prettier）があるときは Biome を入れない（移行は提案に留める）と案内する。
 
 ## 上書きしない
 
@@ -55,8 +61,8 @@ node <スキルのディレクトリ>/scripts/setup.mjs <プロジェクトの�
 スクリプトのあとにモデルが行う（SKILL.md に手順がある）。
 
 1. `git add flake.nix .envrc` → `nix flake lock` → `git add flake.lock` → `nix develop -c node --version`
-2. Biome を入れる（`nix develop -c pnpm add -D --save-exact @biomejs/biome`。npm なら `npm install -D --save-exact`）
-3. `lint` が通るまでコードを直す（ルールの無効化・除外で通さない）
+2. Biome を入れる（pnpm なら `nix develop -c pnpm add -D --save-exact @biomejs/biome`、npm なら `nix develop -c npm install -D --save-exact @biomejs/biome`。yarn・bun はパッケージマネージャを変えず Biome を入れず、既存の設定を使う。ESLint・Prettier などの既存の linter があるプロジェクトでは Biome を入れず、移行は提案に留める）。入れたら pnpm なら `nix develop -c pnpm exec biome migrate --write`、npm なら `nix develop -c npm exec -- biome migrate --write` で `biome.json` を合わせてよい
+3. `lint` が通るまでコードを直す（pnpm なら `nix develop -c pnpm run lint`、npm なら `nix develop -c npm run lint`。yarn・bun なら既存のパッケージマネージャで lint が通ることを確かめる）。ルールの無効化・除外で通さない
 4. `.envrc` を確認して `direnv allow`
 5. プロジェクトの AGENTS.md に検証コマンドを書く
 6. `nix run nixpkgs#actionlint` でワークフローを確認する

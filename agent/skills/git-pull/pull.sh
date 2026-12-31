@@ -15,11 +15,11 @@ export GIT_TERMINAL_PROMPT=0 # 認証プロンプトで止まらないように�
 
 update_repo() {
   local name="$2" orig default label err before after b switched=0
-  cd "$1" || { echo "- $name: スキップ（ディレクトリに入れない）"; return; }
+  cd "$1" || { echo "- $name: スキップ（ディレクトリに入れない）"; return 0; }
 
   orig="$(git branch --show-current)"
   if [ -z "$orig" ]; then
-    echo "- $name: スキップ（detached HEAD）"; return
+    echo "- $name: スキップ（detached HEAD）"; return 0
   fi
   default="$(git symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null)"
   default="${default#origin/}"
@@ -30,10 +30,10 @@ update_repo() {
     done
   fi
   if [ -z "$default" ]; then
-    echo "- $name: スキップ（デフォルトブランチが分からない）"; return
+    echo "- $name: スキップ（デフォルトブランチが分からない）"; return 0
   fi
   if [ -n "$(git status --porcelain --untracked-files=no 2>/dev/null)" ]; then
-    echo "- $name: スキップ（未コミットの変更あり。現在 ${orig}）"; return
+    echo "- $name: スキップ（未コミットの変更あり。現在 ${orig}）"; return 0
   fi
 
   label="$default"
@@ -49,13 +49,13 @@ update_repo() {
     echo "- $name: 失敗（$label の pull に失敗: ${msg:-原因不明}${back}）"
   }
 
-  err="$(git fetch --quiet origin 2>&1)" || { fail; return; }
+  err="$(git fetch --quiet origin 2>&1)" || { fail; return 1; }
   if [ "$orig" != "$default" ]; then
-    err="$(git switch --quiet "$default" 2>&1)" || { fail; return; }
+    err="$(git switch --quiet "$default" 2>&1)" || { fail; return 1; }
     switched=1
   fi
   before="$(git rev-parse HEAD)"
-  err="$(git merge --ff-only --quiet "origin/$default" 2>&1)" || { fail; return; }
+  err="$(git merge --ff-only --quiet "origin/$default" 2>&1)" || { fail; return 1; }
   after="$(git rev-parse HEAD)"
 
   if [ "$before" = "$after" ]; then
@@ -67,6 +67,7 @@ update_repo() {
 
 # dir depth: 直下のディレクトリを見て、リポジトリならそこで止め、そうでなければ 3 階層まで降りる
 found=0
+failed=0
 scan() {
   local d
   for d in "$1"/*/; do
@@ -74,19 +75,15 @@ scan() {
     [ -d "$d" ] && [ ! -L "$d" ] && [ "${d##*/}" != node_modules ] || continue
     if [ -e "$d/.git" ]; then
       found=1
-      (update_repo "$d" "${d#./}")
+      (update_repo "$d" "${d#./}") || failed=1
     elif [ "$2" -lt 2 ]; then
       scan "$d" $(($2 + 1))
     fi
   done
 }
 
-if top="$(git rev-parse --show-toplevel 2>/dev/null)"; then
-  update_repo "$top" "$(basename "$top")"
-  exit 0
-fi
-
-# ホームやその上位（/Users・/ 等）は拒否する。実体パスで比べる（HOME が空なら / だけ拒否）
+# ホームやその上位（/Users・/ 等）は拒否する。git リポジトリの中でも拒否するので、リポジトリ検出より先に判定する。
+# 実体パスで比べる（HOME が空なら / だけ拒否）
 cwd_real="$(pwd -P)"
 home_real=""
 [ -n "${HOME:-}" ] && home_real="$(CDPATH='' cd "$HOME" 2>/dev/null && pwd -P)"
@@ -97,5 +94,11 @@ if [ "$cwd_real" = "/" ] || { [ -n "$home_real" ] && {
   exit 1
 fi
 
+if top="$(git rev-parse --show-toplevel 2>/dev/null)"; then
+  update_repo "$top" "$(basename "$top")" || exit 1
+  exit 0
+fi
+
 scan . 0
 [ "$found" = 1 ] || echo "git リポジトリが見つからない（$(pwd)）"
+exit "$failed"

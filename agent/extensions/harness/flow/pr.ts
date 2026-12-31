@@ -12,7 +12,7 @@ export interface PrBodyInput {
   /** `git log --format=%s` の各行（古い順） */
   commits: string[];
   /** 計画の直近の検証。無ければ「未検証」 */
-  verification?: Pick<VerificationRecord, "command" | "ok" | "summary" | "unverified">;
+  verification?: Pick<VerificationRecord, "command" | "ok" | "summary" | "unverified" | "aborted">;
 }
 
 /** 「概要・変更点・確認方法」の固定の形。マーカーで囲んだ、生成部分だけを返す */
@@ -29,7 +29,9 @@ export function buildPrBody(input: PrBodyInput): string {
     ? "- **未検証**(検証を実行していません)"
     : v.unverified
       ? "- **未検証**(検証コマンドが見つかりませんでした)"
-      : `- ${v.ok ? "成功" : "失敗"}: \`${v.command}\`\n  - ${v.summary}`;
+      : v.aborted
+        ? `- 中断: \`${v.command}\`\n  - ${v.summary}`
+        : `- ${v.ok ? "成功" : "失敗"}: \`${v.command}\`\n  - ${v.summary}`;
   return [
     BODY_BEGIN,
     "## 概要",
@@ -76,6 +78,7 @@ export function evaluateChecks(checks: readonly CheckRun[]): ChecksState {
   if (relevant.length === 0) return "none";
   if (relevant.some((c) => c.bucket === "fail" || c.bucket === "cancel")) return "fail";
   if (relevant.some((c) => c.bucket === "pending")) return "pending";
+  if (relevant.some((c) => c.bucket !== "pass")) return "error";
   return "pass";
 }
 
@@ -117,7 +120,18 @@ export function judgeChecksResult(r: ApiResult): ChecksResult {
     } catch {
       parsed = undefined;
     }
-    if (Array.isArray(parsed)) return { state: evaluateChecks(parseChecks(out)) };
+    if (Array.isArray(parsed)) {
+      const valid = parsed.every(
+        (c) =>
+          c !== null &&
+          typeof c === "object" &&
+          typeof (c as { name?: unknown }).name === "string" &&
+          typeof (c as { bucket?: unknown }).bucket === "string" &&
+          (c as { bucket: string }).bucket !== "",
+      );
+      if (!valid) return { state: "error", detail: "gh のチェックの形を読めませんでした" };
+      return { state: evaluateChecks(parseChecks(out)) };
+    }
     return { state: "error", detail: `gh の出力を読めませんでした: ${out.slice(0, 200)}` };
   }
   if (r.code === 1 && NO_CHECKS.test(r.stderr.trim())) return { state: "none" };
@@ -162,12 +176,27 @@ const isNotFound = (r: ApiResult) => /HTTP 404|Not Found|not protected/i.test(r.
  * 既定ブランチの保護の状態。ルールセットの規則か、クラシックのブランチ保護のどちらかがあれば保護。
  * どちらも無いと確かめられたときだけ未保護。確かめられない(認証・権限・通信)ときは unknown
  */
+/** クラシックのブランチ保護の応答に、PR 必須の規則(required_pull_request_reviews)があるか */
+export function classicProtectionRequiresPr(json: string): boolean | null {
+  try {
+    const data = JSON.parse(json) as { required_pull_request_reviews?: unknown };
+    if (!data || typeof data !== "object") return null;
+    return data.required_pull_request_reviews != null;
+  } catch {
+    return null;
+  }
+}
+
 export function judgeProtection(rules: ApiResult, classic: ApiResult): ProtectionState {
   const viaRules = rules.code === 0 ? branchRulesRequirePr(rules.stdout) : null;
-  if (viaRules === true) return "protected";
-  if (classic.code === 0) return "protected";
-  const classicNone = isNotFound(classic);
-  if (viaRules === false && classicNone) return "unprotected";
+  const viaClassic =
+    classic.code === 0
+      ? classicProtectionRequiresPr(classic.stdout)
+      : isNotFound(classic)
+        ? false
+        : null;
+  if (viaRules === true || viaClassic === true) return "protected";
+  if (viaRules === false && viaClassic === false) return "unprotected";
   return "unknown";
 }
 
@@ -246,16 +275,23 @@ export function mergeGate(input: MergeGateInput): MergeGate {
     else if (r.fingerprint !== input.fingerprint)
       blockers.push("最後のレビューのあとに、変更がありました。再レビューを受けてください。");
   }
-  // 未着手・進行中の項目が残っていれば止める。ただし、計画の最後の項目が進行中なら数えない
-  // (マージの項目は計画の最後に置き、in_progress にしてから harness_pr_merge を呼ぶため。
-  // 数えると、計画にマージの項目があるとき必ず止まってしまう)
+  // 未着手・進行中の項目が残っていれば止める。マージの項目（merge: true）は進行中でも
+  // 数えない（着手時に in_progress にしてから harness_pr_merge を呼ぶため）。merge が無い計画は、
+  // 計画の最後の項目が進行中のときだけ数えない（従来の動き）
+  const hasMerge = plan.items.some((i) => i.merge === true);
   const last = plan.items.at(-1);
-  const open = plan.items.filter(
-    (i) => i.status === "pending" || (i.status === "in_progress" && i !== last),
-  );
+  const open = plan.items.filter((i) => {
+    if (i.status === "pending") return true;
+    if (i.status !== "in_progress") return false;
+    return hasMerge ? i.merge !== true : i !== last;
+  });
   if (open.length > 0)
     blockers.push(
-      `未着手・進行中の項目が ${open.length} 件あります(計画の最後の項目は、進行中なら数えません)。`,
+      `未着手・進行中の項目が ${open.length} 件あります(${
+        hasMerge
+          ? "merge の項目は、進行中なら数えません"
+          : "計画の最後の項目は、進行中なら数えません"
+      })。`,
     );
   if (input.headDiffers)
     warnings.push(

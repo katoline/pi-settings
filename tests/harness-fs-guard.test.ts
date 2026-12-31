@@ -79,10 +79,8 @@ test("変数やコマンド置換で組み立てたパスの削除は拒否", ()
   assert.equal(kind(run("rm -rf ${HOME}/Documents")), "block");
 });
 
-test("cd と組み合わせた削除、xargs 経由の削除は拒否", () => {
-  assert.equal(kind(run("cd /tmp && rm -rf x")), "block");
+test("xargs 経由の削除は拒否", () => {
   assert.equal(kind(run("find /tmp/x -name '*.o' | xargs rm")), "block");
-  assert.equal(kind(run("bash -c 'cd /tmp && rm -rf x'")), "block");
 });
 
 test("sh -c や置換の中の削除も検査する", () => {
@@ -107,6 +105,10 @@ test("find の削除は、開始パスで判定する", () => {
   assert.equal(kind(run("find / -name '*.o' -delete")), "block");
   assert.equal(kind(run("find ~ -exec rm {} ;")), "block");
   assert.equal(kind(run("find . -name '*.ts'")), "allow");
+  assert.equal(kind(run("find -L /etc -name '*.conf' -delete")), "block");
+  assert.equal(kind(run("find -H /tmp/x -name '*.o' -delete")), "allow");
+  assert.equal(kind(run("find -D search /etc -delete")), "block");
+  assert.equal(kind(run("find -O2 /etc -name '*.conf' -delete")), "block");
 });
 
 test("rsync --delete は拒否", () => {
@@ -119,16 +121,35 @@ test("pkill と killall は拒否", () => {
   assert.equal(kind(run("fuser -k 3000/tcp")), "block");
 });
 
-test("kill は、PID 指定か、kill $(lsof -ti :ポート) だけ許可", () => {
+test("kill は、PID 指定か、kill $(lsof -ti :ポート -sTCP:LISTEN) だけ許可", () => {
   assert.equal(kind(run("kill 1234")), "allow");
   assert.equal(kind(run("kill -9 1234 5678")), "allow");
   assert.equal(kind(run("kill -TERM 1234")), "allow");
   assert.equal(kind(run("kill -s KILL 1234")), "allow");
-  assert.equal(kind(run("kill $(lsof -ti :3000)")), "allow");
-  assert.equal(kind(run('kill -9 "$(lsof -ti :3000)"')), "allow");
+  assert.equal(kind(run("kill $(lsof -ti :3000 -sTCP:LISTEN)")), "allow");
+  assert.equal(kind(run("kill $(lsof -sTCP:LISTEN -ti :3000)")), "allow");
+  assert.equal(kind(run('kill -9 "$(lsof -ti :3000 -sTCP:LISTEN)"')), "allow");
+  assert.equal(kind(run("kill `lsof -ti :3000 -sTCP:LISTEN`")), "allow");
+  assert.equal(kind(run("kill `lsof -sTCP:LISTEN -ti :3000`")), "allow");
+  // 接続中のクライアントも含む旧形式は理由を添えて拒否する
+  for (const cmd of [
+    "kill $(lsof -ti :3000)",
+    'kill -9 "$(lsof -ti :3000)"',
+    "kill `lsof -ti :3000`",
+  ]) {
+    const v = run(cmd);
+    assert.equal(kind(v), "block", cmd);
+    assert.match((v as { reason: string }).reason, /接続中のクライアント/, cmd);
+  }
   assert.equal(kind(run("kill $(pgrep node)")), "block");
   assert.equal(kind(run("kill $PID")), "block");
   assert.equal(kind(run("lsof -ti :3000 | xargs kill")), "block");
+});
+
+test("kill -l はシグナルの一覧表示なので許可する", () => {
+  assert.equal(kind(run("kill -l")), "allow");
+  assert.equal(kind(run("kill -l 9")), "allow");
+  assert.equal(kind(run("kill -L")), "allow");
 });
 
 test("kill -9 -1 や kill 0、kill 1 は拒否(全プロセスの停止)", () => {
@@ -137,4 +158,15 @@ test("kill -9 -1 や kill 0、kill 1 は拒否(全プロセスの停止)", () =>
   assert.equal(kind(run("kill 0")), "block");
   assert.equal(kind(run("kill 1")), "block");
   assert.equal(kind(run("kill -9 -123")), "block");
+});
+
+test("find に -exec が複数あっても、後ろの削除コマンドを検査する", () => {
+  assert.equal(
+    kind(run(`find ${HOME}/Documents -name '*.log' -exec grep -q foo {} \\; -exec rm {} \\;`)),
+    "block",
+  );
+  assert.equal(
+    kind(run(`find ${HOME}/Dev/hobby/app -name '*.log' -exec grep -q foo {} \\; -exec rm {} \\;`)),
+    "allow",
+  );
 });

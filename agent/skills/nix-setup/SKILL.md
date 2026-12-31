@@ -11,6 +11,8 @@ TypeScript プロジェクトの開発環境を、スクリプトで決まった
 
 雛形（create-vite・create-next-app 等）を使う新規プロジェクトは、**setup.mjs より先に**雛形を作る（既存ファイルがあると雛形が止まるため）。`.git` 以外のファイルがあれば作らずユーザーに聞き、`npx`・`npm create` ではなく `nix shell nixpkgs#nodejs nixpkgs#pnpm -c pnpm create <雛形> .` で、非対話のフラグを付けて動かす。
 
+`git init` 直後は既定ブランチ上にいるので、ファイルを書き始める前に `git switch -c <ブランチ名>` で作業ブランチを作る。最初のコミットを既定ブランチに置きたい場合は、ユーザーに `!` で実行してもらう。
+
 プロジェクトで `git init` 済みにしてから、このスキルのディレクトリの `scripts/setup.mjs` を実行する。指定するのはリポジトリのルート（`.github/` を置く場所）。サブディレクトリを指定すると失敗するので、表示されたルートを指定し直す。そのサブディレクトリで `git init` はしない（入れ子のリポジトリになる）。モノレポの一部に入れる場合は、スクリプトを使わず手で行う。
 
 ```
@@ -30,8 +32,8 @@ node <このスキルのディレクトリ>/scripts/setup.mjs <プロジェク�
 ## そのあとの作業
 
 1. `git add flake.nix .envrc`（flake は git 追跡ファイルしか読まない）→ `nix flake lock` → `git add flake.lock` → `nix develop -c node --version`
-2. Biome を入れる：`nix develop -c pnpm add -D --save-exact @biomejs/biome`（npm なら `nix develop -c npm install -D --save-exact @biomejs/biome`）。入れたら `nix develop -c pnpm exec biome migrate --write` で `biome.json` の設定を合わせてよい
-3. `nix develop -c pnpm run lint`（npm なら `npm run lint`）が通るまでコードを直す。ルールの無効化・除外で通さない（`lint` スクリプトが無ければ飛ばす）
+2. Biome を入れる：pnpm なら `nix develop -c pnpm add -D --save-exact @biomejs/biome`、npm なら `nix develop -c npm install -D --save-exact @biomejs/biome`。yarn・bun はパッケージマネージャを変えず Biome を入れない（既存の設定を使う）。ESLint・Prettier などの既存の linter があるプロジェクトでは Biome を入れず、移行は提案に留める。入れたら pnpm なら `nix develop -c pnpm exec biome migrate --write`、npm なら `nix develop -c npm exec -- biome migrate --write` で `biome.json` の設定を合わせてよい
+3. pnpm なら `nix develop -c pnpm run lint`、npm なら `nix develop -c npm run lint` が通るまでコードを直す。yarn・bun なら既存のパッケージマネージャで lint が通ることを確かめる（既存の検証コマンドを使う）。ルールの無効化・除外で通さない（`lint` スクリプトが無ければ飛ばす）
 4. `.envrc` の内容を確認してから `direnv allow`
 5. プロジェクトの AGENTS.md に検証コマンド（`nix develop -c pnpm run lint` 等、実在するものだけ）を書く。無ければ作る
 6. `nix run nixpkgs#actionlint` で `.github/workflows` を確認する

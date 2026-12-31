@@ -29,6 +29,8 @@ export type GitProbe = (cwd: string) => Promise<GitState>;
 
 export interface GuardInput {
   env: GuardEnv;
+  /** `cd` を追う前のセッションの cwd。保護パスの「作業ディレクトリが内側なら許可」の判定に使う。無ければ env.cwd */
+  sessionCwd?: string;
   config: HarnessConfig;
   /** env.cwd（ツールの作業ディレクトリ）の git の状態 */
   git: GitState;

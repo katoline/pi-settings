@@ -4,14 +4,14 @@
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 
-import { chromePath, loadChromium } from "./lib.mjs";
+import { chromePath, loadChromium, parseJsonc } from "./lib.mjs";
 
 const [specPath, outDir, onlyArg] = process.argv.slice(2);
 if (!specPath || !outDir) {
   console.error("使い方: node shoot.mjs <shots.json> <出力ディレクトリ> [id,...]");
   process.exit(1);
 }
-const spec = JSON.parse(readFileSync(specPath, "utf8"));
+const spec = parseJsonc(readFileSync(specPath, "utf8"));
 const repo = resolve(spec.repo ?? process.cwd());
 const only = onlyArg
   ? onlyArg

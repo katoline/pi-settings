@@ -20,10 +20,10 @@ test("使えるモデルを 3 つのグループに分ける", () => {
       m("opencode-go", "deepseek-v4.1-flash"),
       m("opencode-go", "glm-5.2"),
       m("anthropic", "claude-haiku-5-5"),
-      m("anthropic", "claude-opus-5-5"),
+      m("anthropic", "claude-opus-5-6"),
       m("anthropic", "claude-3-haiku"), // 一覧の 4 つ以外は出さない
       m("anthropic", "claude-fable-5-2"),
-      m("anthropic", "claude-sonnet-5-5"),
+      m("anthropic", "claude-sonnet-5-6"),
       m("openai-codex", "gpt-6.1-sol"),
       m("openai", "gpt-6.1-sol"),
       m("openrouter", "x"),
@@ -38,10 +38,10 @@ test("使えるモデルを 3 つのグループに分ける", () => {
     groups[0]?.models.map((x) => x.id),
     ["deepseek-v4.1-flash", "glm-5.2"],
   );
-  // Anthropic は、Opus 5.5 / Sonnet 5.5 / Fable 5.2 / Haiku 5.5 の順
+  // Anthropic は、Opus 5.6 / Sonnet 5.6 / Fable 5.2 / Haiku 5.5 の順
   assert.deepEqual(
     groups[1]?.models.map((x) => x.id),
-    ["claude-opus-5-5", "claude-sonnet-5-5", "claude-fable-5-2", "claude-haiku-5-5"],
+    ["claude-opus-5-6", "claude-sonnet-5-6", "claude-fable-5-2", "claude-haiku-5-5"],
   );
   assert.equal(groups[2]?.models.length, 2);
 });
@@ -52,7 +52,7 @@ test("ChatGPT でサインインしていない openai は Codex に入れない
 });
 
 test("認証のないプロバイダのグループは出ない", () => {
-  const groups = groupModels([m("anthropic", "claude-opus-5-5")]);
+  const groups = groupModels([m("anthropic", "claude-opus-5-6")]);
   assert.deepEqual(
     groups.map((g) => g.key),
     ["anthropic"],
@@ -125,7 +125,7 @@ function setupModels(over: Parameters<typeof runtime>[0] = {}) {
   registerModels(pi, rt);
 
   // 登録済み: anthropic の 2 つ。認証済み(getAvailable): opus だけ
-  const known = [m("anthropic", "claude-opus-5-5"), m("anthropic", "claude-haiku-5-5")];
+  const known = [m("anthropic", "claude-opus-5-6"), m("anthropic", "claude-haiku-5-5")];
   const available = [known[0]];
   const notes: { text: string; level: string }[] = [];
   const selects: string[] = [];
@@ -153,6 +153,34 @@ function setupModels(over: Parameters<typeof runtime>[0] = {}) {
   return { rt, command, emit, ctx, appended, mainModels, notes, selects };
 }
 
+test("/models <provider/id>: 登録済みのモデルに切り替える", async () => {
+  const s = setupModels();
+  await s.command("models", " anthropic/claude-opus-5-6 ");
+  assert.equal(s.selects.length, 0);
+  assert.equal(s.mainModels.length, 1);
+  assert.equal(s.notes.at(-1)?.level, "info");
+  assert.match(s.notes.at(-1)?.text ?? "", /メインのモデル: anthropic\/claude-opus-5-6/);
+});
+
+test("/models: 形式の誤った引数は、ダイアログを開かずに error で通知する", async () => {
+  for (const arg of ["deepseek-v4.1-flash", "x/", "/x"]) {
+    const s = setupModels();
+    await s.command("models", arg);
+    assert.equal(s.selects.length, 0, arg);
+    assert.deepEqual(s.mainModels, [], arg);
+    assert.equal(s.notes.length, 1, arg);
+    assert.equal(s.notes[0]?.level, "error", arg);
+    assert.match(s.notes[0]?.text ?? "", /`provider\/id` の形ではありません/, arg);
+  }
+});
+
+test("/models: 引数なしは、対話的に選ぶ（キャンセルなら変えない）", async () => {
+  const s = setupModels();
+  await s.command("models", "");
+  assert.equal(s.selects.length, 1);
+  assert.deepEqual(s.mainModels, []);
+});
+
 const savedModel = (model: string) => ({
   type: "custom",
   customType: "harness-subagent-model",
@@ -161,16 +189,16 @@ const savedModel = (model: string) => ({
 
 test("/subagent-model: 認証済みのモデルを直接指定すると、切り替えて保存する", async () => {
   const s = setupModels();
-  await s.command("subagent-model", " anthropic/claude-opus-5-5 ");
-  assert.equal(s.rt.subagentModel, "anthropic/claude-opus-5-5");
+  await s.command("subagent-model", " anthropic/claude-opus-5-6 ");
+  assert.equal(s.rt.subagentModel, "anthropic/claude-opus-5-6");
   assert.deepEqual(s.appended, [
-    { type: "harness-subagent-model", data: { model: "anthropic/claude-opus-5-5" } },
+    { type: "harness-subagent-model", data: { model: "anthropic/claude-opus-5-6" } },
   ]);
   assert.equal(s.notes.at(-1)?.level, "info");
 });
 
 test("/subagent-model reset: 既定に戻して保存する", async () => {
-  const s = setupModels({ subagentModel: "anthropic/claude-opus-5-5" });
+  const s = setupModels({ subagentModel: "anthropic/claude-opus-5-6" });
   await s.command("subagent-model", "reset");
   assert.equal(s.rt.subagentModel, SUBAGENT_DEFAULT);
   assert.deepEqual(s.appended, [
@@ -207,10 +235,10 @@ test("サブエージェントのモデル: 保存した値を session_start・s
   const s = setupModels();
   const branch = [
     savedModel("anthropic/claude-haiku-5-5"),
-    savedModel("anthropic/claude-opus-5-5"),
+    savedModel("anthropic/claude-opus-5-6"),
   ];
   await s.emit("session_start", { reason: "resume" }, s.ctx(branch));
-  assert.equal(s.rt.subagentModel, "anthropic/claude-opus-5-5");
+  assert.equal(s.rt.subagentModel, "anthropic/claude-opus-5-6");
   await s.emit("session_tree", {}, s.ctx([savedModel("anthropic/claude-haiku-5-5")]));
   assert.equal(s.rt.subagentModel, "anthropic/claude-haiku-5-5");
   // 保存が無い枝・形式の壊れた値は、既定に戻す
@@ -300,7 +328,7 @@ function setupEffort(model: unknown, picked?: string) {
 }
 
 const reasoningModel = {
-  id: "claude-opus-5-5",
+  id: "claude-opus-5-6",
   provider: "anthropic",
   reasoning: true,
   thinkingLevelMap: { off: null, xhigh: "xhigh", max: "max" },

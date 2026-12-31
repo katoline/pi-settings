@@ -12,10 +12,10 @@ export interface ModelGroup {
 /** サブエージェントの既定: OpenCode Go の DeepSeek V4.1 Flash */
 export const SUBAGENT_DEFAULT = "opencode-go/deepseek-v4.1-flash";
 
-/** Anthropic API で、`/models` に出すモデル(Opus 5.5 / Sonnet 5.5 / Fable 5.2 / Haiku 5.5) */
+/** Anthropic API で、`/models` に出すモデル(Opus 5.6 / Sonnet 5.6 / Fable 5.2 / Haiku 5.5) */
 export const ANTHROPIC_MODEL_IDS = [
-  "claude-opus-5-5",
-  "claude-sonnet-5-5",
+  "claude-opus-5-6",
+  "claude-sonnet-5-6",
   "claude-fable-5-2",
   "claude-haiku-5-5",
 ] as const;
@@ -31,7 +31,7 @@ export function parseRef(text: string): ModelRef | null {
 /**
  * 使えるモデルを、`/models` の 3 つのグループに分ける。
  * - OpenCode Go: サブスクで使えるモデルの一覧
- * - Anthropic API: Opus 5.5 / Sonnet 5.5 / Fable 5.2 / Haiku 5.5(この順)
+ * - Anthropic API: Opus 5.6 / Sonnet 5.6 / Fable 5.2 / Haiku 5.5(この順)
  * - Codex: ChatGPT のサブスクで使えるモデルの一覧(`openai-codex`、または ChatGPT でサインインした `openai`)
  */
 export function groupModels(

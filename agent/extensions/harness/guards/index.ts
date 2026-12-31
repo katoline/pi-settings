@@ -1,5 +1,5 @@
 import path from "node:path";
-import { invocations, parseShell } from "../lib/shell.ts";
+import { invocations, parseShell, type Word } from "../lib/shell.ts";
 import type { GitProbe, GuardInput } from "../lib/types.ts";
 import { ALLOW, block, combine, type Verdict } from "../lib/verdict.ts";
 import { checkFs } from "./fs.ts";
@@ -10,8 +10,60 @@ import {
   checkProtectedBash,
   checkProtectedWrite,
 } from "./install.ts";
-import { isInsideOrEqual, isStrictlyInside, nearestExistingDir, resolveDir } from "./paths.ts";
-import { checkEnvDump, checkSecretsBash, checkSecretToolPath } from "./secrets.ts";
+import {
+  isInsideOrEqual,
+  isStrictlyInside,
+  nearestExistingDir,
+  normalizeToolPath,
+  resolveDir,
+} from "./paths.ts";
+import {
+  checkEnvDump,
+  checkSecretDirectory,
+  checkSecretGlob,
+  checkSecretsBash,
+  checkSecretToolPath,
+} from "./secrets.ts";
+
+/**
+ * `cd` のオプション（`-L` / `-P` / `-e` とその結合形、`--`）を読み飛ばして、ディレクトリ引数を返す。
+ * `cd -` や不明なオプション、オプションだけの場合は null（cwd を変えない）
+ */
+function cdDirectory(args: Word[], home: string): Word | null {
+  const homeWord: Word = { value: home, dynamic: false, glob: false };
+  for (let i = 0; i < args.length; i++) {
+    const w = args[i] as Word;
+    const v = w.value;
+    if (v === "--") return args[i + 1] ?? homeWord;
+    if (v === "-") return null;
+    if (v.startsWith("-")) {
+      if (/^-[LPe]+$/.test(v)) continue;
+      return null;
+    }
+    return w;
+  }
+  // 引数なしの cd はホームディレクトリへ移動する
+  return homeWord;
+}
+
+/** `pushd` のディレクトリ引数。オプションや引数なしなど、追跡できない形は undefined */
+function pushdDirectory(args: Word[]): Word | undefined {
+  const endOfOptions = args[0]?.value === "--";
+  const rest = endOfOptions ? args.slice(1) : args;
+  if (rest.length !== 1) return undefined;
+  const w = rest[0] as Word;
+  if (!endOfOptions && (w.value.startsWith("-") || w.value.startsWith("+"))) return undefined;
+  return w;
+}
+
+/** 追跡中の作業ディレクトリと、`pushd` のディレクトリスタック */
+interface CwdState {
+  cwd: string;
+  stack: string[];
+}
+
+const UNTRACKABLE_CWD =
+  "作業ディレクトリを追えない cd/pushd/popd の後は、コマンドを分けて実行してください。相対パスを安全に判定できないため、この後のコマンドは実行しません。";
 
 /**
  * bash ツールのコマンドを、すべてのガードで検査する。
@@ -38,41 +90,114 @@ export async function evaluateBash(
   }
   const invs = invocations(parsed);
   const verdicts: Verdict[] = [checkEnvDump(parsed), checkInstallAll(parsed, invs)];
-  // このコマンド内の作業ディレクトリと、切り替えたブランチ（作業ディレクトリごと）
-  let cwd = input.env.cwd;
-  const switched = new Map<string, string>();
+  // このコマンド内の作業ディレクトリと、切り替えたブランチ（リポジトリのルートごと）。
+  // コマンド置換（サブシェル）は置換ごとに別の cwd とスタックを持ち、外側の cwd は変えない
+  const outer: CwdState = { cwd: input.env.cwd, stack: [] };
+  const subshells = new Map<number, CwdState>();
+  const switched = new Map<string, { branch: string; base: string }>();
   for (const inv of invs) {
-    if (inv.name === "cd" && !inv.nested) {
-      const target = inv.args[0];
-      if (target && !target.dynamic && target.value !== "-") {
-        cwd = resolveDir(cwd, target.value, input.env.home);
+    let state: CwdState;
+    if (inv.subshellId !== undefined) {
+      let sub = subshells.get(inv.subshellId);
+      if (!sub) {
+        const parent =
+          inv.parentSubshellId !== undefined
+            ? (subshells.get(inv.parentSubshellId) ?? outer)
+            : outer;
+        sub = { cwd: parent.cwd, stack: [...parent.stack] };
+        subshells.set(inv.subshellId, sub);
       }
+      state = sub;
+    } else {
+      state = outer;
+    }
+    const activeCwd = state.cwd;
+    const sessionCwd = input.sessionCwd ?? input.env.cwd;
+    let effectiveCwd = activeCwd;
+    if (inv.cwdWord) {
+      if (inv.cwdWord.dynamic) {
+        verdicts.push(block(UNTRACKABLE_CWD));
+        break;
+      }
+      effectiveCwd = resolveDir(activeCwd, inv.cwdWord.value, input.env.home);
+    }
+    const stepInput: GuardInput = {
+      ...input,
+      sessionCwd,
+      env: { ...input.env, cwd: effectiveCwd },
+    };
+    let secretsInput: GuardInput = stepInput;
+    if (inv.name === "cd") {
+      if (inv.args.some((w) => w.value === "-")) {
+        verdicts.push(block(UNTRACKABLE_CWD));
+        break;
+      }
+      const target = cdDirectory(inv.args, input.env.home);
+      if (target?.dynamic) {
+        verdicts.push(block(UNTRACKABLE_CWD));
+        break;
+      }
+      if (target) state.cwd = resolveDir(activeCwd, target.value, input.env.home);
+    } else if (inv.name === "pushd") {
+      const target = pushdDirectory(inv.args);
+      if (!target || target.dynamic) {
+        verdicts.push(block(UNTRACKABLE_CWD));
+        break;
+      }
+      state.stack.push(state.cwd);
+      state.cwd = resolveDir(state.cwd, target.value, input.env.home);
+    } else if (inv.name === "popd") {
+      if (inv.args.length > 0 || state.stack.length === 0) {
+        verdicts.push(block(UNTRACKABLE_CWD));
+        break;
+      }
+      state.cwd = state.stack.pop() as string;
     } else if (inv.name === "git") {
       const call = gitSubcommand(inv);
       if (call) {
-        const gitCwd = call.dirs.reduce((c, d) => resolveDir(c, d, input.env.home), cwd);
+        const gitCwd = call.dirs.reduce((c, d) => resolveDir(c, d, input.env.home), effectiveCwd);
         const target = switchTarget(call);
-        if (target) switched.set(gitCwd, target);
-        let gitInput = input;
+        if (target) {
+          const state = await probe(gitCwd);
+          switched.set(state.repoRoot ?? gitCwd, {
+            branch: target,
+            base: state.repoRoot ?? gitCwd,
+          });
+        }
+        let gitInput: GuardInput = { ...stepInput, env: { ...stepInput.env, cwd: gitCwd } };
         if (GIT_STATE_SUBS.has(call.sub)) {
           const state = await probe(gitCwd);
-          const branch = switched.get(gitCwd);
+          let branch: string | undefined;
+          let matchedKey: string | undefined;
+          for (const [key, entry] of switched) {
+            // 現在の git の repoRoot が取れる場合は、キーと一致するときだけ適用する
+            //（入れ子の別リポジトリに、親リポジトリの切替を漏らさない）
+            if (state.repoRoot !== null && state.repoRoot !== key) continue;
+            if (
+              isInsideOrEqual(gitCwd, key) &&
+              isInsideOrEqual(gitCwd, entry.base) &&
+              (matchedKey === undefined || key.length >= matchedKey.length)
+            ) {
+              matchedKey = key;
+              branch = entry.branch;
+            }
+          }
           gitInput = {
-            ...input,
-            env: { ...input.env, cwd: gitCwd },
+            ...gitInput,
             git: branch === undefined ? state : { ...state, currentBranch: branch },
           };
         }
+        secretsInput = gitInput;
         verdicts.push(checkGitCall(call, gitInput));
       }
     } else if (inv.name === "gh") {
-      verdicts.push(checkGh(inv, input));
+      verdicts.push(checkGh(inv, stepInput));
     }
     verdicts.push(
-      checkFs(inv, input),
+      checkFs(inv, stepInput),
       checkInstall(inv),
-      checkSecretsBash(inv, input),
-      checkProtectedBash(inv, input),
+      checkSecretsBash(inv, secretsInput),
+      checkProtectedBash(inv, stepInput),
     );
   }
   return combine(verdicts);
@@ -83,7 +208,7 @@ const PATH_TOOLS = new Set(["read", "write", "edit", "grep", "find", "ls"]);
 
 function toolPath(toolInput: Record<string, unknown>): string | null {
   const p = toolInput.path ?? toolInput.file_path ?? toolInput.filePath;
-  return typeof p === "string" ? p : null;
+  return typeof p === "string" ? normalizeToolPath(p) : null;
 }
 
 /**
@@ -99,9 +224,17 @@ export async function evaluateFileTool(
 ): Promise<Verdict> {
   if (!PATH_TOOLS.has(toolName)) return ALLOW;
   const rawPath = toolPath(toolInput);
-  if (rawPath === null) return ALLOW;
-
-  const verdicts: Verdict[] = [checkSecretToolPath(rawPath, input)];
+  const verdicts: Verdict[] = [];
+  if (rawPath !== null) verdicts.push(checkSecretToolPath(rawPath, input));
+  if (toolName === "grep") {
+    if (typeof toolInput.glob === "string") verdicts.push(checkSecretGlob(toolInput.glob));
+    const target = rawPath ?? ".";
+    const abs = path.isAbsolute(target)
+      ? path.normalize(target)
+      : path.resolve(input.env.cwd, target.replace(/^~(?=\/|$)/, input.env.home));
+    verdicts.push(checkSecretDirectory(input.fs.resolve(abs)));
+  }
+  if (rawPath === null) return combine(verdicts);
   if (WRITE_TOOLS.has(toolName)) {
     const abs = path.isAbsolute(rawPath)
       ? path.normalize(rawPath)

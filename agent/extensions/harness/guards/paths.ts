@@ -101,3 +101,23 @@ export function nearestExistingDir(abs: string): string {
     p = parent;
   }
 }
+
+/**
+ * pi のファイルツールが受け取るパスを、pi 本体の解決に合わせて正規化する。
+ * 先頭の `@` を取り除き、Unicode の空白を ASCII の空白にし、`file://` URL をパスにする。
+ */
+export function normalizeToolPath(raw: string): string {
+  let p = raw.trim();
+  if (p.startsWith("@")) p = p.slice(1);
+  p = p.replace(/[\u00A0\u2002-\u200A\u202F\u205F\u3000]/g, " ");
+  if (p.startsWith("file://")) {
+    try {
+      const url = new URL(p);
+      p = decodeURIComponent(url.pathname);
+      if (url.hostname && url.hostname !== "localhost") p = `//${url.hostname}${p}`;
+    } catch {
+      p = p.slice("file://".length);
+    }
+  }
+  return p;
+}

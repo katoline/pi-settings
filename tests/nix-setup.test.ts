@@ -13,8 +13,10 @@ import {
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, test } from "node:test";
+import { fileURLToPath } from "node:url";
 
-const script = path.resolve("agent/skills/nix-setup/scripts/setup.mjs");
+const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const script = path.join(repoRoot, "agent/skills/nix-setup/scripts/setup.mjs");
 const dirs: string[] = [];
 // 手元の git 設定（init.defaultBranch・署名など）に結果を左右されないようにする
 const env = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
@@ -70,6 +72,10 @@ test("空のプロジェクトでは pnpm 用の全ファイルが作られる",
     assert.ok(has(dir, f), f);
   }
   assert.match(read(dir, "flake.nix"), /nodejs pnpm/);
+  assert.match(
+    read(dir, "flake.nix"),
+    /systems = \[ "aarch64-darwin" "x86_64-linux" "aarch64-linux" \];.*x86_64-linux は CI 用、aarch64-linux は Ubuntu/,
+  );
   assert.match(read(dir, ".envrc"), /use flake/);
   const ci = read(dir, ".github/workflows/ci.yml");
   assert.match(ci, /nix develop -c pnpm install --frozen-lockfile/);
@@ -84,6 +90,7 @@ test("空のプロジェクトでは pnpm 用の全ファイルが作られる",
   assert.equal(biome.vcs.enabled, true);
   assert.equal(biome.vcs.useIgnoreFile, true);
   assert.match(r.out, /次にやること/);
+  assert.match(r.out, /2\. nix develop -c pnpm add -D --save-exact @biomejs\/biome/);
 });
 
 test("package-lock.json があれば npm 用になる", () => {
@@ -104,6 +111,11 @@ test("yarn.lock があれば CI と lint は作らない", () => {
   assert.ok(!has(dir, ".github/workflows/ci.yml"));
   assert.ok(!has(dir, "biome.json"));
   assert.ok(has(dir, "flake.nix"));
+  // yarn・bun では Biome を入れず、実行できない <pm> も出さない
+  assert.doesNotMatch(r.out, /pnpm add/);
+  assert.doesNotMatch(r.out, /<pm>/);
+  assert.match(r.out, /2\. Biome は導入していません（既存のパッケージマネージャと設定を使う）/);
+  assert.match(r.out, /3\. 既存のパッケージマネージャで lint が通ることを確かめる/);
 });
 
 test("既存ファイルは無傷でスキップと表示される", () => {
@@ -160,6 +172,41 @@ test("package.json の既存 scripts は変えず、無いキーだけ足す", (
   assert.equal(pkg.name, "x");
 });
 
+test("package.json の eslintConfig・prettier キーも既存の linter として扱う", () => {
+  for (const [key, value] of [
+    ["eslintConfig", {}],
+    ["prettier", {}],
+  ] as const) {
+    const dir = project();
+    writeFileSync(path.join(dir, "package.json"), JSON.stringify({ name: "x", [key]: value }));
+    const r = run(dir);
+    assert.equal(r.code, 0, key);
+    assert.ok(!has(dir, "biome.json"), key);
+    assert.equal(JSON.parse(read(dir, "package.json")).scripts, undefined, key);
+    assert.match(r.out, new RegExp(`既存の linter（package\\.json の ${key} キー）`), key);
+  }
+});
+
+test("package.json のインデント（タブ・4 スペース）を保って lint・format を足す", () => {
+  for (const [indent, label] of [
+    ["\t", "タブ"],
+    ["    ", "4 スペース"],
+  ] as const) {
+    const dir = project();
+    const original = `{\n${indent}"name": "x",\n${indent}"scripts": {}\n}\n`;
+    writeFileSync(path.join(dir, "package.json"), original);
+    const r = run(dir);
+    assert.equal(r.code, 0, label);
+    const out = read(dir, "package.json");
+    assert.ok(out.startsWith(`{\n${indent}"name": "x"`), `${label}: ${JSON.stringify(out)}`);
+    assert.ok(out.includes(`${indent}"scripts": {`), label);
+    assert.ok(!out.includes('\n  "name"'), label);
+    const pkg = JSON.parse(out);
+    assert.equal(pkg.scripts.lint, "biome check .", label);
+    assert.equal(pkg.scripts.format, "biome format --write .", label);
+  }
+});
+
 test("ESLint があれば biome.json と lint スクリプトを作らない", () => {
   const dir = project();
   writeFileSync(
@@ -175,6 +222,7 @@ test("ESLint があれば biome.json と lint スクリプトを作らない", (
   assert.match(ci, /^ {6}# - run: nix develop -c pnpm run lint$/m);
   assert.doesNotMatch(ci, /^ {6}- run: nix develop -c pnpm run lint$/m);
   assert.match(r.out, /注意: package\.json に lint スクリプトが無いので、ci\.yml の lint の行/);
+  assert.match(r.out, /2\. Biome は既存の linter があるため入れない（移行は提案に留める）/);
   assert.match(r.out, /3\. package\.json に lint スクリプトが無いので、この手順は飛ばす/);
 
   const dir2 = project();

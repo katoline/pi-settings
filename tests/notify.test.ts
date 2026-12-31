@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { DONE_MARKER } from "../agent/extensions/harness/output/done-marker.ts";
 import notifyExtension, { type SendFn } from "../agent/extensions/notify/index.ts";
 import {
   firstNonEmptyLine,
@@ -77,11 +78,30 @@ test("本文の抽出: 100 文字を超えたら切って「…」を付ける",
   assert.equal(stopMessage(long), `Pi: ${"あ".repeat(100)}…`);
 });
 
+test("本文の抽出: コードポイント単位で切り、サロゲートペアを壊さない", () => {
+  const boundary = `${"あ".repeat(99)}😀${"い".repeat(20)}`;
+  const cut = truncateLine(boundary);
+  assert.equal(cut, `${"あ".repeat(99)}😀…`);
+  const loneSurrogate = /(?:^|[^\uD800-\uDBFF])[\uDC00-\uDFFF]|[\uD800-\uDBFF](?![\uDC00-\uDFFF])/;
+  assert.equal(loneSurrogate.test(cut), false);
+  assert.equal(stopMessage(boundary), `Pi: ${"あ".repeat(99)}😀…`);
+});
+
 test("本文の抽出: テキストが無ければ既定文にする", () => {
   assert.equal(lastAssistantText([]), undefined);
   assert.equal(lastAssistantText([assistantEntry([thinking()])]), undefined);
   assert.equal(stopMessage(undefined), "Pi: タスクが完了しました");
   assert.equal(stopPayload("/repo", undefined).message, "Pi: タスクが完了しました");
+});
+
+test("完了通知の本文: 先頭が完了の合図なら読み飛ばし、次の空でない行を使う", () => {
+  assert.equal(stopMessage(`${DONE_MARKER}\n\n報告の1行目`), "Pi: 報告の1行目");
+  assert.equal(stopMessage(`\n${DONE_MARKER}\n\n  \n報告`), "Pi: 報告");
+  assert.equal(stopMessage(DONE_MARKER), "Pi: タスクが完了しました");
+  assert.equal(stopMessage(`${DONE_MARKER}\n\n`), "Pi: タスクが完了しました");
+  // firstNonEmptyLine と notificationMessage は変えない
+  assert.equal(firstNonEmptyLine(`${DONE_MARKER}\n\n報告`), DONE_MARKER);
+  assert.equal(notificationMessage(`${DONE_MARKER}\n\n報告`), `Pi: 確認待ち（${DONE_MARKER}）`);
 });
 
 test("完了通知: 中断された settled では送らない", () => {
@@ -149,12 +169,32 @@ test("ダイアログ通知: 実行中の ui_prompt_start だけ Notification �
 test("ダイアログ通知の本文: タイトルが空なら既定文にする", () => {
   assert.equal(notificationMessage(undefined), "Pi: 確認待ちです");
   assert.equal(notificationMessage("  "), "Pi: 確認待ちです");
+  assert.equal(notificationMessage("\n\n"), "Pi: 確認待ちです");
   assert.equal(notificationMessage("タイトル"), "Pi: 確認待ち（タイトル）");
   assert.deepEqual(notificationPayload("/repo", undefined), {
     hook_event_name: "Notification",
     cwd: "/repo",
     message: "Pi: 確認待ちです",
   });
+});
+
+test("ダイアログ通知の本文: 見出しの 1 行目だけを使い、100 文字を超えたら切る", () => {
+  // plan_propose の確定ダイアログのように、見出しが長い（複数行）とき
+  const title =
+    "計画の確認\n\n- [ ] body: 通知の本文を直す (完了条件: テストが通る)\n- [ ] docs: 記録";
+  assert.equal(notificationMessage(title), "Pi: 確認待ち（計画の確認）");
+
+  const long = `計画の確認${"い".repeat(150)}`;
+  assert.equal(notificationMessage(long), `Pi: 確認待ち（${long.slice(0, 100)}…）`);
+
+  // 長い見出しでも、本文が push の上限（4KB 前後）に近づかない長さに収まる
+  const items = Array.from(
+    { length: 20 },
+    (_, i) => `- [ ] ${i}: 項目の説明 ${"あ".repeat(80)}`,
+  ).join("\n");
+  const body = notificationMessage(`計画の確認\n\n${items}`);
+  assert.equal(body, "Pi: 確認待ち（計画の確認）");
+  assert.ok(Buffer.byteLength(notificationMessage(long), "utf8") <= 500);
 });
 
 test("UI が無い（print モードなど）ときは何もしない", () => {

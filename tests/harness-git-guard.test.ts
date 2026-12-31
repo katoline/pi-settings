@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { test } from "node:test";
 import {
   checkGh,
@@ -10,7 +13,7 @@ import { evaluateBash } from "../agent/extensions/harness/guards/index.ts";
 import { mentionsMerge, nextMergeRequested } from "../agent/extensions/harness/guards/merge.ts";
 import type { GitProbe } from "../agent/extensions/harness/lib/types.ts";
 import { combine, HANDOFF, type Verdict } from "../agent/extensions/harness/lib/verdict.ts";
-import { input, inv } from "./harness-helpers.ts";
+import { HOME, input, inv } from "./harness-helpers.ts";
 
 type Over = Parameters<typeof input>[0];
 
@@ -98,6 +101,23 @@ test("-C や -c の前置オプションがあってもサブコマンドを判�
   assert.deepEqual(call?.dirs, ["a", "b"]);
 });
 
+test("前置オプションの値を空白あり・なし・= 付きで読み飛ばしてサブコマンドを得る", () => {
+  const parse = (cmd: string) => {
+    const [i] = inv(cmd);
+    assert.ok(i);
+    return gitSubcommand(i);
+  };
+  const attached = parse("git -C/repo status");
+  assert.equal(attached?.sub, "status");
+  assert.deepEqual(attached?.dirs, ["/repo"]);
+  const root = parse("git -C/ status");
+  assert.equal(root?.sub, "status");
+  assert.deepEqual(root?.dirs, ["/"]);
+  assert.equal(parse("git --super-prefix x status")?.sub, "status");
+  assert.equal(parse("git --config-env a=b status")?.sub, "status");
+  assert.equal(parse("git -C/repo -c user.name=a commit -m x")?.sub, "commit");
+});
+
 test("git branch の削除は、-D と同じく --delete --force・-df も拒否する", () => {
   for (const cmd of [
     "git branch -D old",
@@ -122,6 +142,7 @@ test("gh api: -X GET の明示があれば -f / -F があっても許可する",
     assert.equal(kind(gh(cmd)), "allow", cmd);
   }
   assert.equal(kind(gh("gh api repos/o/r/issues -f title=x")), "block");
+  assert.equal(kind(gh("gh api repos/o/r/issues --input=body.json")), "block");
   assert.equal(kind(gh("gh api -X POST repos/o/r/issues -f title=x")), "block");
 });
 
@@ -145,6 +166,21 @@ test("gh api graphql: 本文（query=）に mutation があるときだけ拒否
   assert.equal(kind(gh("gh api graphql -F query=@q.graphql")), "block");
   assert.equal(kind(gh('gh api graphql -f query="$Q"')), "block");
   assert.equal(kind(gh("gh api graphql -f query='query { viewer { login } }'")), "allow");
+  assert.equal(kind(gh("gh api graphql --field=query='mutation { x }'")), "block");
+  assert.equal(kind(gh("gh api graphql --field=query='query { viewer { login } }'")), "allow");
+  assert.equal(kind(gh("gh api graphql -fquery='mutation { x }'")), "block");
+  assert.equal(kind(gh("gh api graphql -fquery='query { viewer { login } }'")), "allow");
+  assert.equal(kind(gh("gh api graphql --raw-field=query='mutation { x }'")), "block");
+  // 動的な `-f` / `--field` の値は中身を見られないので拒否
+  assert.equal(kind(gh('gh api graphql -f title="$TITLE"')), "block");
+});
+
+test("gh api graphql の --input は、中身を確認できない入力として拒否する", () => {
+  for (const cmd of ["gh api graphql --input q.json", "gh api graphql --input=q.json"]) {
+    const v = gh(cmd);
+    assert.equal(kind(v), "block", cmd);
+    assert.match(v.kind === "block" ? v.reason : "", /--input/, cmd);
+  }
 });
 
 // 方針の違い（決定 005）: 移植元では ask だった破壊的な操作を、黙って拒否にした
@@ -155,10 +191,13 @@ test("破壊的な操作は拒否し、ユーザーが `!` で実行する案内
     "git checkout -- .",
     "git checkout .",
     "git restore src/a.ts",
+    "git restore -SW src/a.ts",
     "git branch -D old",
     "git stash drop",
     "git rebase main",
     "git switch --discard-changes main",
+    "git checkout -fq main",
+    "git switch -fq main",
     "git worktree prune",
     "git tag -d v1",
   ]) {
@@ -175,8 +214,13 @@ test("通常の操作は許可", () => {
     "git add -A",
     "git switch -c feat/a",
     "git checkout -b feat/a",
+    "git checkout -q main",
+    "git switch -q main",
     "git restore --staged a.ts",
+    "git restore -S src/a.ts",
     "git clean -n",
+    "git clean -nd",
+    "git clean -n -d",
     "git reset --soft HEAD~1",
     "git stash",
     "git log --oneline",
@@ -186,9 +230,81 @@ test("通常の操作は許可", () => {
   }
 });
 
-test("既定ブランチ上の merge は拒否", () => {
+test("git checkout: 既存のファイルやディレクトリを指す位置引数は、変更の破棄として拒否する", async () => {
+  const repo = mkdtempSync(path.join(os.tmpdir(), "harness-checkout-"));
+  try {
+    mkdirSync(path.join(repo, "src"));
+    writeFileSync(path.join(repo, "src/a.ts"), "x");
+    const at = input({ cwd: repo });
+    for (const cmd of ["git checkout src/a.ts", "git checkout HEAD src/a.ts", "git checkout src"]) {
+      const v = await evaluateBash(cmd, at);
+      assert.equal(v.kind, "block", cmd);
+      assert.ok((v as { reason: string }).reason.endsWith(HANDOFF), cmd);
+    }
+    for (const cmd of [
+      "git checkout feat/x",
+      "git checkout -b feat/x",
+      "git checkout -B feat/x",
+      "git checkout --orphan feat/x",
+    ]) {
+      assert.equal((await evaluateBash(cmd, at)).kind, "allow", cmd);
+    }
+    // `cd` や `git -C` で作業ディレクトリを移した場合も、その cwd の存在で判定する
+    const outside = input({ cwd: `${HOME}/Dev/hobby` });
+    assert.equal(
+      (await evaluateBash(`cd ${repo} && git checkout src/a.ts`, outside)).kind,
+      "block",
+    );
+    assert.equal((await evaluateBash(`git -C ${repo} checkout src/a.ts`, outside)).kind, "block");
+    // サブディレクトリから `../` で cwd 外の既存ファイルを指定する破棄も拒否する
+    mkdirSync(path.join(repo, "sub"));
+    const atSub = input({ cwd: path.join(repo, "sub") });
+    const outsidePath = await evaluateBash("git checkout ../src/a.ts", atSub);
+    assert.equal(outsidePath.kind, "block");
+    assert.ok((outsidePath as { reason: string }).reason.endsWith(HANDOFF));
+    assert.equal((await evaluateBash("git checkout feat/x", atSub)).kind, "allow");
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+test("既定ブランチ上の merge は拒否（--abort / --quit は許可）", () => {
   assert.equal(kind(git("git merge feat/x", { branch: "main" })), "block");
   assert.equal(kind(git("git merge main", { branch: "feat/x" })), "allow");
+  assert.equal(kind(git("git merge --abort", { branch: "main" })), "allow");
+  assert.equal(kind(git("git merge --quit", { branch: "main" })), "allow");
+});
+
+test("既定ブランチ上の revert / cherry-pick / am は拒否するが、--abort / --quit は許可", () => {
+  for (const cmd of [
+    "git revert --no-edit HEAD",
+    "git revert abc123",
+    "git revert --continue",
+    "git cherry-pick abc123",
+    "git cherry-pick --continue",
+    "git am patch.mbox",
+    "git am --continue",
+  ]) {
+    const v = git(cmd, { branch: "main" });
+    assert.equal(kind(v), "block", cmd);
+    assert.match(
+      v.kind === "block" ? v.reason : "",
+      /既定ブランチ（main）上では直接の (revert|cherry-pick|am) は禁止です。作業ブランチを作成してください: git switch -c <ブランチ名>/,
+      cmd,
+    );
+  }
+  for (const cmd of [
+    "git revert --abort",
+    "git revert --quit",
+    "git cherry-pick --abort",
+    "git am --abort",
+    "git am --quit",
+  ]) {
+    assert.equal(kind(git(cmd, { branch: "main" })), "allow", cmd);
+  }
+  for (const cmd of ["git revert --no-edit HEAD", "git cherry-pick abc123", "git am patch.mbox"]) {
+    assert.equal(kind(git(cmd, { branch: "feat/a" })), "allow", cmd);
+  }
 });
 
 test("サブエージェントは commit・push・merge などを実行できない", () => {
@@ -219,6 +335,17 @@ test("gh pr view / list / checks は許可", () => {
   for (const cmd of ["gh pr view 1", "gh pr checks 1", "gh pr list", "gh pr diff 1"]) {
     assert.equal(kind(gh(cmd)), "allow", cmd);
   }
+});
+
+test("gh のグローバルなリポジトリ指定（-R / --repo / --hostname）の後ろのコマンドも判定する", () => {
+  const merge = gh("gh -R o/r pr merge 1");
+  assert.equal(kind(merge), "block");
+  assert.match(merge.kind === "block" ? merge.reason : "", /harness_pr_merge/);
+  const create = gh("gh --repo o/r pr create --title x");
+  assert.equal(kind(create), "block");
+  assert.match(create.kind === "block" ? create.reason : "", /harness_pr_create/);
+  assert.equal(kind(gh("gh --hostname github.com pr merge 1")), "block");
+  assert.equal(kind(gh("gh -R o/r pr view 1")), "allow");
 });
 
 test("gh pr merge と gh api でのマージは常に拒否し、harness_pr_merge へ誘導する", () => {
@@ -260,6 +387,9 @@ test("gh api は GET だけ許可", () => {
   assert.equal(kind(gh("gh api -X DELETE repos/o/r/git/refs/heads/x")), "block");
   assert.equal(kind(gh("gh api repos/o/r/issues -f title=x")), "block");
   assert.equal(kind(gh("gh api --method=POST repos/o/r/issues")), "block");
+  assert.equal(kind(gh("gh api -XDELETE repos/o/r/git/refs/heads/foo")), "block");
+  assert.equal(kind(gh("gh api -XPOST repos/o/r/issues -f title=x")), "block");
+  assert.equal(kind(gh("gh api -XGET repos/o/r/pulls")), "allow");
 });
 
 test("gh のサブエージェントからの PR 書き込みと、危険なグループは拒否", () => {
@@ -268,7 +398,11 @@ test("gh のサブエージェントからの PR 書き込みと、危険なグ�
   assert.equal(kind(gh("gh pr comment 1 --body x", { subagent: true })), "block");
   assert.equal(kind(gh("gh pr view 1", { subagent: true })), "allow");
   assert.equal(kind(gh("gh secret set X")), "block");
+  assert.equal(kind(gh("gh secret list")), "allow");
+  assert.equal(kind(gh("gh auth status")), "allow");
+  assert.equal(kind(gh("gh auth token")), "block");
   assert.equal(kind(gh("gh repo delete o/r --yes")), "block");
+  assert.equal(kind(gh("gh repo create o/r --public")), "block");
   assert.equal(kind(gh("gh release create v1")), "block");
 });
 
@@ -293,9 +427,9 @@ test("switchTarget: 切替先を検出できる形だけ返す", () => {
 /** 現在のブランチが `current` のリポジトリ（null ならリポジトリの外） */
 const stateOf =
   (current: string | null): GitProbe =>
-  async () => ({
+  async (cwd) => ({
     inRepo: current !== null,
-    repoRoot: current === null ? null : "/repo",
+    repoRoot: current === null ? null : cwd === "/repo/other" ? "/repo/other" : "/repo",
     currentBranch: current,
     defaultBranches: new Set(["main", "master"]),
   });
@@ -472,7 +606,12 @@ test("引用符付きの > / < で始まる引数はリダイレクトとして�
 
 test("マージ依頼の判定", () => {
   assert.equal(mentionsMerge("PR #3 をマージして"), true);
+  assert.equal(mentionsMerge("マージ済み"), true);
+  assert.equal(mentionsMerge("merge して"), true);
   assert.equal(mentionsMerge("please merge it"), true);
+  assert.equal(mentionsMerge("マージンを調整して"), false);
+  assert.equal(mentionsMerge("emergency"), false);
+  assert.equal(mentionsMerge("emerge"), false);
   assert.equal(mentionsMerge("/skill:pr"), false);
   assert.equal(mentionsMerge("README を直して"), false);
   // 待機中の新しい依頼は置き換える
@@ -490,4 +629,40 @@ test("gh api graphql の本文が見えないときは、mutation ではなく�
     assert.equal(v.kind, "block", cmd);
     assert.ok(v.kind === "block" && v.reason.includes("-f query="), cmd);
   }
+});
+
+test("空白なしの -C<path> でも、移動先の既定ブランチと秘密ファイルを検査する", async () => {
+  const probe: GitProbe = async (cwd) => ({
+    inRepo: true,
+    repoRoot: cwd,
+    currentBranch: cwd === "/repo/other" ? "main" : "feat/x",
+    defaultBranches: new Set(["main", "master"]),
+  });
+  assert.equal(
+    (
+      await evaluateBash(
+        "git -C/repo/other commit -m x",
+        input({ cwd: "/repo", branch: "feat/x" }),
+        probe,
+      )
+    ).kind,
+    "block",
+  );
+  const other = mkdtempSync(path.join(os.tmpdir(), "harness-git-attached-"));
+  try {
+    writeFileSync(path.join(other, ".env"), "X=1\n");
+    assert.equal(
+      (await evaluateBash(`git -C${other} add -A`, input({ cwd: `${HOME}/Dev/hobby/app` }))).kind,
+      "block",
+    );
+  } finally {
+    rmSync(other, { recursive: true, force: true });
+  }
+});
+
+test("git -C の値を変数やコマンド置換で組み立てると拒否する", () => {
+  for (const cmd of ['git -C "$D" push', 'git -C "$D" commit -m x', "git -C $(pwd) status"]) {
+    assert.equal(kind(git(cmd, { branch: "feat/x" })), "block", cmd);
+  }
+  assert.equal(kind(git("git -C other push origin feat/x", { branch: "feat/x" })), "allow");
 });

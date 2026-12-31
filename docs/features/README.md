@@ -10,7 +10,7 @@
 | --- | --- | --- | --- |
 | 全体の動き（図） | [overview.md](overview.md) | 図（構成・イベントの流れ・PDCA・ガード・サブエージェント） | `agent/extensions/harness/` ほか |
 | ハーネスの計画・自律ループ・検証・独立レビュー | [harness-flow.md](harness-flow.md) | 拡張（フェーズ 4） | `agent/extensions/harness/flow/` |
-| ハーネスのガード | [harness-guards.md](harness-guards.md) | 拡張（ガード。ほかの機能はフェーズ 3 以降で追加） | `agent/extensions/harness/guards/` |
+| ハーネスのガード | [harness-guards.md](harness-guards.md) | 拡張（ガード。決定 005 で黙って拒否） | `agent/extensions/harness/guards/` |
 | 利用状況（usage） | [usage.md](usage.md) | 拡張（フェーズ 6 でハーネスに統合。サブエージェントの費用つき） | `agent/extensions/harness/usage/` |
 | 要約（compaction） | [harness-compaction.md](harness-compaction.md) | 拡張（フェーズ 6。`session_before_compact`） | `agent/extensions/harness/compaction/` |
 | /exit | [exit.md](exit.md) | 拡張 | `agent/extensions/exit/` |

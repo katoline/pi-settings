@@ -34,7 +34,7 @@
 - ユニットテスト：拡張の純粋ロジック。`tests/harness-*.test.ts`
 - 配置スクリプト：`tests/install.test.ts`（`scripts/install.sh` の `--dry-run`・冪等・競合・警告。一時ディレクトリの `PI_CODING_AGENT_DIR` に配置する）
 - nix-setup スキル：`tests/nix-setup.test.ts`（`setup.mjs` の生成物・判定・上書きしないこと）
-- e2e（実際の pi 1.5.2 を RPC モードで起動し、偽のモデルの台本で確かめる）
+- e2e（実際の pi 1.10.0 を RPC モードで起動し、偽のモデルの台本で確かめる）
   - `tests/harness-e2e-flow.test.ts`・`tests/harness-e2e-subagent.test.ts`：ガード・計画・ループ・サブエージェント・完了の合図の通し
   - `tests/harness-e2e-install.test.ts`：`install.sh` で配置したリンクから拡張が読み込まれ、`/models`・`/subagent-model`・`/effort`・`/plan`・`/usage`・`/exit`・`/clear` が登録されること（`get_commands` で確認）。ネットワークと実際の `~/.pi` は使わない
   - 共通の部品は `tests/harness-e2e-helpers.ts`
@@ -49,10 +49,12 @@
 
 pi 本体（`@earendil-works/*`）は対象外にして、手動で上げる。更新が速く、拡張が依存する API が変わりうるため。
 
+`@types/node` は Node 22 系に合わせているので、メジャー更新（`version-update:semver-major`）は無視して自動では上げない（マイナー・パッチの更新は対象）。
+
 ## ブランチの自動削除
 
 `.github/workflows/delete-merged-branch.yml`。同一リポジトリの PR がマージされたら、そのブランチを削除する（デフォルトブランチは除く）。
 
 ## Dependabot の PR へのレビュー依頼
 
-`.github/workflows/dependabot-review-request.yml`。Dependabot が PR を開いたら、リポジトリの所有者をレビュアーに指定する。
+`.github/workflows/dependabot-review-request.yml`。Dependabot が PR を開いたら、`--reviewer` で指定したログイン（このリポジトリでは `seino914`）をレビュアーに指定する。

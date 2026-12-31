@@ -2,6 +2,7 @@ import { type SpawnOptions, spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { DONE_MARKER } from "../harness/output/done-marker.ts";
 
 /** 通知フックのパスを差し替える環境変数（テスト用） */
 export const HOOK_ENV = "PI_NOTIFY_HOOK";
@@ -60,23 +61,41 @@ export function firstNonEmptyLine(text: string): string | undefined {
   return undefined;
 }
 
-/** 長すぎる行を切り詰め、切ったことが分かるように「…」を付ける */
+/** 長すぎる行を切り詰め、切ったことが分かるように「…」を付ける（コードポイント単位で切る） */
 export function truncateLine(line: string, max: number = MAX_LINE_LENGTH): string {
-  return line.length > max ? `${line.slice(0, max)}…` : line;
+  const chars = Array.from(line);
+  return chars.length > max ? `${chars.slice(0, max).join("")}…` : line;
 }
 
-/** 完了通知の本文を組み立てる。本文が取れなければ既定文にする */
+/**
+ * 完了通知の本文を組み立てる。先頭の空でない行が完了の合図（DONE_MARKER）なら読み飛ばし、
+ * 次の空でない行を本文にする。本文が取れなければ既定文にする。
+ */
 export function stopMessage(text: string | undefined): string {
-  const line = text === undefined ? undefined : firstNonEmptyLine(text);
+  if (text === undefined) return STOP_FALLBACK;
+  const lines: string[] = [];
+  for (const line of text.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (trimmed !== "") lines.push(trimmed);
+  }
+  const first = lines[0];
+  if (first === undefined) return STOP_FALLBACK;
+  const line = first === DONE_MARKER ? lines[1] : first;
   if (line === undefined) return STOP_FALLBACK;
   return `Pi: ${truncateLine(line)}`;
 }
 
-/** ダイアログ通知の本文を組み立てる。タイトルが無ければ既定文にする */
+/**
+ * ダイアログ通知の本文を組み立てる。タイトルが無ければ既定文にする。
+ *
+ * 見出しは、チェックリスト全体のように長いことがある（`plan_propose` の確定ダイアログなど）。
+ * そのまま本文にすると push の上限（web-push は 4KB 前後）を超えて送信に失敗する（HTTP 413）ので、
+ * 完了通知と同じく先頭の 1 行だけを使い、最大 100 文字に切る。
+ */
 export function notificationMessage(title: string | undefined): string {
-  const trimmed = title?.trim();
-  if (trimmed === undefined || trimmed === "") return NOTIFICATION_FALLBACK;
-  return `Pi: 確認待ち（${trimmed}）`;
+  const line = title === undefined ? undefined : firstNonEmptyLine(title);
+  if (line === undefined) return NOTIFICATION_FALLBACK;
+  return `Pi: 確認待ち（${truncateLine(line)}）`;
 }
 
 /** 完了通知の JSON を組み立てる */

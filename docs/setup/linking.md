@@ -34,7 +34,7 @@ scripts/install.sh             # 配置する
 
 ## 廃止したリンク
 
-- `AGENTS.md`（`agent/AGENTS.md`）：フェーズ 2 で廃止した（2026-11-23）。指示は拡張 `harness` が `<harness>` セクションで渡す（[features/harness-instructions.md](../features/harness-instructions.md)）。残っていると同じ指示が二重に入るので、削除する（リンクだけを消す。リポジトリ側のファイルは既に無い）。`install.sh` は残っていれば警告するが、消さない：
+- `AGENTS.md`（`agent/AGENTS.md`）：フェーズ 2 で廃止した（2026-11-23）。指示は拡張 `harness` が `<harness>` セクションで渡す（[features/harness-instructions.md](../features/harness-instructions.md)）。残っていると同じ指示が二重に入るので、削除する（リンクだけを消す。リポジトリ側のファイルは既に無い）。`install.sh` は残っていれば警告するが、消さない。`~/.pi/agent` は保護パスでハーネスのガードに止められるため、このコマンドはユーザーが入力欄で `!rm ~/.pi/agent/AGENTS.md` のように自分で実行する：
 
 ```sh
 rm ~/.pi/agent/AGENTS.md

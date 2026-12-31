@@ -13,7 +13,7 @@
 ## どちらの OS でも同じもの
 
 - `agent/` を `~/.pi/agent` にリンクする使い方（`scripts/install.sh` は bash と `ln` だけで動く）
-- 拡張（`harness`・`exit`・`clear`）・サブエージェントの役割の定義・スキル（`git-pull`・`nix-setup`）
+- 拡張（`harness`・`exit`・`clear`・`notify`）・サブエージェントの役割の定義・スキル（`git-pull`・`nix-setup`・`ui-compare`）
 - 設定の既定値（`workRoots`・`tempRoots`・`defaultBranches` など）
 - devShell の中身（Node 22。system の宣言だけが OS ごとに違う）
 
@@ -32,7 +32,7 @@
 
 - Node 22.19 以上（pi の要求）と pi 本体（`npm install -g` など。ガードがグローバルへのインストールを止めるので、導入はユーザーが行う）
 - `nix`（devShell・CI と同じ検証・`nix-setup` スキル）。`direnv` は任意
-- `lsof`：`kill $(lsof -ti :<ポート>)` と `ui-compare` の後始末で使う（Ubuntu では既定で入っていないことがある。`sudo apt install lsof` はユーザーが実行する）
+- `lsof`：`kill $(lsof -ti :<ポート> -sTCP:LISTEN)` と `ui-compare` の後始末で使う（Ubuntu では既定で入っていないことがある。`sudo apt install lsof` はユーザーが実行する）
 - `bash`・`git`・`curl`・`gh`（`gh` は PR まわりで使う）
 - Chrome か Chromium（`ui-compare`）。無ければ `UI_COMPARE_CHROME` で実行ファイルを指定する
 

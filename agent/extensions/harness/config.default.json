@@ -6,6 +6,7 @@
   "defaultBranches": ["main", "master"],
   "selectModelOnStartup": false,
   "compactionModel": "",
+  "autoCompactPercent": 50,
   "subagent": {
     "maxTasks": 8,
     "maxConcurrency": 4,

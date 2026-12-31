@@ -96,19 +96,33 @@ export function buildStateBlock(state: StateInput): string {
   const plan = state.plan;
   if (plan?.confirmed) {
     lines.push("", "### 計画", renderChecklist(plan));
+    for (const item of plan.items) {
+      if (item.status === "done" && item.evidence) {
+        lines.push(`- 根拠(${item.id}): ${item.evidence}`);
+      }
+    }
     const v = latestVerification(plan);
     lines.push(
       "",
       "### 検証",
       v
-        ? `- 直近: ${v.unverified ? "未検証(検証コマンドなし)" : v.ok ? "成功" : "失敗"} — \`${v.command}\`: ${v.summary}`
+        ? `- 直近: ${v.unverified ? "未検証(検証コマンドなし)" : v.aborted ? "中断" : v.ok ? "成功" : "失敗"} — \`${v.command}\`: ${v.summary}`
         : "- 未実行",
     );
     const r = latestReview(plan);
+    let undeterminedRun = 0;
+    for (let i = plan.reviews.length - 1; i >= 0; i--) {
+      if (!plan.reviews[i]?.undetermined) break;
+      undeterminedRun++;
+    }
     lines.push(
       "",
       "### 独立レビュー",
-      r ? `- 直近: ${r.approved ? "承認" : "却下"} — ${r.summary}` : "- 未実施",
+      r
+        ? `- 直近: ${r.approved ? "承認" : r.undetermined ? "判定なし" : "却下"} — ${r.summary}${
+            r.undetermined && undeterminedRun > 0 ? `（判定なしが ${undeterminedRun} 回連続）` : ""
+          }`
+        : "- 未実施",
     );
     lines.push("", "### PR");
     if (plan.prs.length === 0) lines.push("- なし");
